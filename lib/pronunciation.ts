@@ -13,10 +13,39 @@ export function normalizePronunciation(value: string): string | undefined {
     : undefined
 }
 
+export interface PronunciationSegment {
+  text: string
+  ipa?: string
+}
+
+const DELIMITED_IPA = /\/([^/]+)\/|\[([^\[\]]+)\]/g
+
+export function pronunciationSegments(value: string): PronunciationSegment[] {
+  if (!value) return []
+  const segments: PronunciationSegment[] = []
+  let lastIndex = 0
+  for (const match of value.matchAll(DELIMITED_IPA)) {
+    const ipa = normalizePronunciation(match[1] ?? match[2] ?? '')
+    if (!ipa || match.index === undefined) continue
+    if (match.index > lastIndex) {
+      segments.push({ text: value.slice(lastIndex, match.index) })
+    }
+    segments.push({ text: match[0], ipa })
+    lastIndex = match.index + match[0].length
+  }
+  if (segments.length > 0) {
+    if (lastIndex < value.length) {
+      segments.push({ text: value.slice(lastIndex) })
+    }
+    return segments
+  }
+  const single = normalizePronunciation(value)
+  return [{ text: value, ...(single ? { ipa: single } : {}) }]
+}
+
 export function pronunciationReadings(value: string): string[] {
-  const delimited = [...value.matchAll(/\/([^/]+)\/|\[([^\[\]]+)\]/g)]
-  const readings = (delimited.length ? delimited.map((match) => match[1] ?? match[2]) : [value])
-    .map(normalizePronunciation)
+  const readings = pronunciationSegments(value)
+    .map((segment) => segment.ipa)
     .filter((ipa): ipa is string => Boolean(ipa))
   return [...new Set(readings)]
 }

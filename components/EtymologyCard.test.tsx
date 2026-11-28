@@ -155,12 +155,39 @@ describe('EtymologyCard', () => {
     expect(withoutMetadata).not.toContain('EDRDG')
   })
 
+  test('pairs each pronunciation button beside its matching IPA reading', () => {
+    const entry: EtymologyEntry = {
+      ...result('en'),
+      word: 'quiescent',
+      pronunciation: '/kwaɪˈɛsənt/, /kwiˈɛsənt/',
+    }
+    const markup = renderToStaticMarkup(<EtymologyCard result={entry} />)
+    const firstIpa = markup.indexOf('/kwaɪˈɛsənt/')
+    const firstButton = markup.indexOf('aria-label="Play pronunciation of quiescent /kwaɪˈɛsənt/"')
+    const secondIpa = markup.indexOf('/kwiˈɛsənt/')
+    const secondButton = markup.indexOf('aria-label="Play pronunciation of quiescent /kwiˈɛsənt/"')
+
+    expect(firstIpa).toBeGreaterThan(-1)
+    expect(firstButton).toBeGreaterThan(firstIpa)
+    expect(secondIpa).toBeGreaterThan(firstButton)
+    expect(secondButton).toBeGreaterThan(secondIpa)
+    expect(markup).toContain('title="Listen /kwaɪˈɛsənt/ (p)"')
+    expect(markup).toContain('title="Listen /kwiˈɛsənt/"')
+  })
+
   test('labels Sanskrit speech as a Hindi reading without changing lexical identity', () => {
     const markup = renderToStaticMarkup(
-      <EtymologyCard result={{ ...result('en'), language: 'sa', word: 'धर्म' }} />
+      <EtymologyCard
+        result={{
+          ...result('en'),
+          language: 'sa',
+          word: 'धर्म',
+          pronunciation: '/ˈdʱɐr.mɐ/, /ˈdʱɐr.mɐh/',
+        }}
+      />
     )
     expect(markup).toContain('lang="sa" dir="auto"')
-    expect(markup).toContain('aria-label="Play Hindi reading of धर्म"')
+    expect(markup.match(/aria-label="Play Hindi reading of धर्म"/g)).toHaveLength(1)
     expect(markup).toContain('title="Listen to Hindi reading (p)"')
   })
 
