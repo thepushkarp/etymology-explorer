@@ -1,10 +1,10 @@
-import type { ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
 import type { EtymologyEntry } from '@/lib/types'
-import { type EtymologyStratum } from '@/lib/languages'
+import { LANGUAGES, languageFromName, type EtymologyStratum } from '@/lib/languages'
 import { PronunciationButton } from '../PronunciationButton'
 import { Skeleton } from './Section'
 import { emphasize, FormText } from './StoryText'
-import { pronunciationReadings } from '@/lib/pronunciation'
+import { pronunciationSegments } from '@/lib/pronunciation'
 
 interface EntryHeaderProps {
   result: EtymologyEntry
@@ -35,7 +35,13 @@ export function EntryHeader({
   pronunciationWord,
 }: EntryHeaderProps) {
   const partsOfSpeech = [...new Set(result.partsOfSpeech?.map((part) => part.pos) ?? [])]
-  const readings = pronunciationReadings(result.pronunciation ?? '')
+  const spokenWord = pronunciationWord ?? result.word
+  const supportsIpaSpeech =
+    languageFromName(LANGUAGES[result.language].ttsLanguageCode ?? '') === result.language
+  const pronunciationParts = supportsIpaSpeech
+    ? pronunciationSegments(result.pronunciation ?? '')
+    : []
+  const firstIpaIndex = pronunciationParts.findIndex((segment) => Boolean(segment.ipa))
   const spellings = [
     ...new Set(
       result.spellingVariants
@@ -63,20 +69,34 @@ export function EntryHeader({
             {result.transliteration}
           </span>
         )}
-        {result.pronunciation && (
-          <span lang="en" dir="ltr" className="inline-flex items-center gap-1.5 font-serif">
-            {result.pronunciation}
-            {(readings.length ? readings : [undefined]).map((ipa, index) => (
-              <PronunciationButton
-                key={ipa ?? 'word'}
-                word={pronunciationWord ?? result.word}
-                language={result.language}
-                ipa={ipa}
-                hotkey={index === 0}
-              />
-            ))}
-          </span>
-        )}
+        {result.pronunciation &&
+          (firstIpaIndex !== -1 ? (
+            <span lang="en" dir="ltr" className="font-serif">
+              {pronunciationParts.map((segment, index) =>
+                segment.ipa ? (
+                  <span
+                    key={`${index}-${segment.ipa}`}
+                    className="inline-flex items-center gap-1.5"
+                  >
+                    {segment.text}
+                    <PronunciationButton
+                      word={spokenWord}
+                      language={result.language}
+                      ipa={segment.ipa}
+                      hotkey={index === firstIpaIndex}
+                    />
+                  </span>
+                ) : (
+                  <Fragment key={index}>{segment.text}</Fragment>
+                )
+              )}
+            </span>
+          ) : (
+            <span lang="en" dir="ltr" className="inline-flex items-center gap-1.5 font-serif">
+              {result.pronunciation}
+              <PronunciationButton word={spokenWord} language={result.language} hotkey />
+            </span>
+          ))}
         {partsOfSpeech.length > 0 && (
           <span className="font-serif italic">{partsOfSpeech.join(', ')}</span>
         )}

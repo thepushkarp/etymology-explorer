@@ -8,6 +8,14 @@ plain-text bullet under a `###` group. `Unreleased` appears only in beta builds.
 
 ## [Unreleased]
 
+### Changed
+
+- Fill the search field when clicking an autocomplete suggestion without submitting until you press Enter or click Look up.
+
+### Fixed
+
+- Pair each pronunciation audio button directly beside its matching IPA reading instead of grouping all buttons at the end.
+
 ## [0.2.2] - 2026-11-28
 
 ### Changed

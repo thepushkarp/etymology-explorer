@@ -17,8 +17,9 @@ interface SearchBoxProps {
 }
 
 /**
- * Dictionary lookup with wordlist suggestions. The submit button looks up the
- * typed text; Enter accepts a highlighted suggestion while the list is open.
+ * Dictionary lookup with wordlist suggestions. Clicking a suggestion fills the
+ * field without submitting; the submit button looks up the typed text, and
+ * Enter accepts a highlighted suggestion while the list is open.
  * `/` focuses the field from anywhere.
  */
 export function SearchBox({ language, size = 'compact', autoFocus = false }: SearchBoxProps) {
@@ -39,7 +40,7 @@ export function SearchBox({ language, size = 'compact', autoFocus = false }: Sea
   const errorId = useId()
   const router = useRouter()
   const navigateToWord = useWordNavigation()
-  const suggestions = useSuggestions(value, language)
+  const suggestions = useSuggestions(value, language, open)
   const showList = open && suggestions.length > 0
   const activeIndex = active < suggestions.length ? active : -1
   const highlightedWord = showList && activeIndex >= 0 ? suggestions[activeIndex] : undefined
@@ -68,6 +69,15 @@ export function SearchBox({ language, size = 'compact', autoFocus = false }: Sea
     setActive(-1)
     inputRef.current?.blur()
     navigateToWord(word, language)
+  }
+
+  const selectSuggestion = (word: string) => {
+    inputRef.current?.focus()
+    setValue(word)
+    setError('')
+    setActive(-1)
+    setOpen(false)
+    router.prefetch(entryPagePath(word, language))
   }
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
@@ -191,7 +201,7 @@ export function SearchBox({ language, size = 'compact', autoFocus = false }: Sea
               aria-selected={index === activeIndex}
               onMouseDown={(event) => event.preventDefault()}
               onMouseEnter={() => setActive(index)}
-              onClick={() => go(word)}
+              onClick={() => selectSuggestion(word)}
               className={`cursor-pointer px-4 py-2 font-serif ${large ? 'text-lg' : 'text-base'} ${
                 index === activeIndex ? 'bg-wash text-ink' : 'text-muted'
               }`}

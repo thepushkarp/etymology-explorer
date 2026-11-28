@@ -63,7 +63,7 @@ export function visibleFetchedWords(
     : fetched.words.filter((word) => word.includes(normalizedQuery))
 }
 
-export function useSuggestions(query: string, language?: LanguageCode): string[] {
+export function useSuggestions(query: string, language?: LanguageCode, enabled = true): string[] {
   const normalizedQuery = canonicalizeWord(query)
   const valid = normalizedQuery.length >= MIN_QUERY_LENGTH && isValidWord(normalizedQuery)
   const cached = valid ? getCachedSuggestions(normalizedQuery, language) : undefined
@@ -74,7 +74,7 @@ export function useSuggestions(query: string, language?: LanguageCode): string[]
   })
 
   useEffect(() => {
-    if (!valid || getCachedSuggestions(normalizedQuery, language) !== undefined) return
+    if (!enabled || !valid || getCachedSuggestions(normalizedQuery, language) !== undefined) return
 
     const controller = new AbortController()
     const timeout = setTimeout(() => {
@@ -110,7 +110,7 @@ export function useSuggestions(query: string, language?: LanguageCode): string[]
       clearTimeout(timeout)
       controller.abort()
     }
-  }, [normalizedQuery, language, valid])
+  }, [enabled, normalizedQuery, language, valid])
 
   if (!valid) return EMPTY_SUGGESTIONS
   if (cached) return cached.slice(0, LIMIT)
