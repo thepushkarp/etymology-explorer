@@ -37,6 +37,8 @@ export interface ParsedEtymChain {
   historyId?: string
   evidenceScopeId?: string
   provider?: SourceProviderId
+  /** Independent publisher corroboration for an unambiguous primary history (never defines topology). */
+  corroborationOnly?: boolean
 }
 
 export interface ParsedChainIdentity {
@@ -219,7 +221,7 @@ const LANGUAGE_PATTERN = new RegExp(
 
 const DATE_FRAGMENT = String.raw`(?:early|mid|late|c\.\s*)?\d{4}s?\b|(?:early|mid|late)\s+\d{1,2}c\.`
 const EXPLICIT_DATE_PATTERN = new RegExp(
-  String.raw`\b(?:first\s+)?(?:attested|recorded|used)\s+(?:in\s+|from\s+|since\s+)?(${DATE_FRAGMENT})`,
+  String.raw`\b(?:first\s+known\s+use:\s*(?:circa\s+)?|(?:first\s+)?(?:attested|recorded|used)\s+(?:in\s+|from\s+|since\s+)?)((?:circa\s+)?${DATE_FRAGMENT})`,
   'i'
 )
 const LEADING_DATE_PATTERN = new RegExp(`^(${DATE_FRAGMENT})`, 'i')
@@ -391,18 +393,22 @@ export function isReconstructedForm(form: unknown, language: unknown): boolean {
 function splitFromSegments(text: string): Array<{ segment: string; snippet: string }> {
   const matches = [
     ...text.matchAll(
-      /(?:^|[,;\s])\s*(?:from|dal|dalla|dallo|del|della|dello|du|des|do|da|de|au)\s+/gi
+      /(?:^|\n)Etymology:\s+|(?:^|[,;\s])\s*(?:from|dal|dalla|dallo|del|della|dello|du|des|do|da|de|au)\s+/gi
     ),
   ]
   return matches.map((match, index) => {
     const end = matches[index + 1]?.index ?? text.length
+    const isEtymologyPrefix = /^(?:^|\n)Etymology:\s+/i.test(match[0])
+    const segment = text.slice(match.index! + match[0].length, end).trim()
     return {
-      segment: text.slice(match.index! + match[0].length, end).trim(),
+      segment,
       // Keep the publisher's connector and spelling in evidence snippets.
-      snippet: text
-        .slice(match.index, end)
-        .replace(/^[,;\s]+/, '')
-        .trim(),
+      snippet: isEtymologyPrefix
+        ? segment
+        : text
+            .slice(match.index, end)
+            .replace(/^[,;\s]+/, '')
+            .trim(),
     }
   })
 }
@@ -512,7 +518,8 @@ function escapeXml(s: string): string {
  * as ground truth for ancestry stages.
  */
 export function formatParsedChainsForPrompt(chains: ParsedEtymChain[]): string {
-  if (chains.length === 0) return ''
+  const primaryChains = chains.filter((chain) => !chain.corroborationOnly)
+  if (primaryChains.length === 0) return ''
 
   const sections: string[] = [
     '=== Pre-Parsed Etymology Chains ===',
@@ -520,7 +527,7 @@ export function formatParsedChainsForPrompt(chains: ParsedEtymChain[]): string {
     '',
   ]
 
-  for (const chain of chains) {
+  for (const chain of primaryChains) {
     const scope = chain.historyId ? ` for history ${escapeXml(chain.historyId)}` : ''
     sections.push(`--- Chain from ${escapeXml(chain.provider ?? chain.source)}${scope} ---`)
     if (chain.subject) {

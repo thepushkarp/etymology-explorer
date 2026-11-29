@@ -90,9 +90,16 @@ export async function fetchFreeDictionaryApi(
       )
     })
     if (entries.length === 0) return null
+    const licenseName = data.source?.license?.name
+    const licenseUrl = data.source?.license?.url
+    const license =
+      licenseName && licenseUrl
+        ? `FreeDictionaryAPI.com (Wiktionary, ${licenseName}: ${licenseUrl})`
+        : 'FreeDictionaryAPI.com (Wiktionary, CC BY-SA 4.0: https://creativecommons.org/licenses/by-sa/4.0/)'
     const result = {
       text: JSON.stringify({ entries, source: data.source }),
       url: data.source?.url || url,
+      license,
     }
     void cacheSource('multilingualDictionary', word, result, undefined, language)
     return result

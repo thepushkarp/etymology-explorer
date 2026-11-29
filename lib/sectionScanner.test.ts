@@ -177,4 +177,22 @@ describe('createSectionScanner', () => {
       { section: 'word', data: 'café' },
     ])
   })
+
+  test('emits histories[0].pronunciation before lore and ancestry finish streaming', () => {
+    const partial =
+      '{"language":"en","word":"voluminous","primaryHistoryId":"h1","histories":[{"id":"h1","pronunciation":"/vəˈluːmɪnəs/","definition":"having great volume","lore":"still streaming'
+    const early: Array<{ section: string; index: number; field: string; data: unknown }> = []
+    const items: unknown[] = []
+    const scanner = createSectionScanner(
+      () => {},
+      (section, index, data) => items.push({ section, index, data }),
+      (section, index, field, data) => early.push({ section, index, field, data })
+    )
+    for (const chunk of chunked(partial, 3)) scanner.push(chunk)
+    expect(early).toEqual([
+      { section: 'histories', index: 0, field: 'pronunciation', data: '/vəˈluːmɪnəs/' },
+    ])
+    // Full history object has not closed yet, proving audio can prewarm in parallel with lore.
+    expect(items).toEqual([])
+  })
 })

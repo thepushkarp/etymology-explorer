@@ -44,6 +44,21 @@ describe('safeError secret redaction', () => {
     }
   })
 
+  test('redacts query-string API keys and MERRIAM_WEBSTER_API_KEY values', () => {
+    const previous = process.env.MERRIAM_WEBSTER_API_KEY
+    process.env.MERRIAM_WEBSTER_API_KEY = 'mw-live-key-abcdef123'
+    try {
+      const safe = safeError(
+        'GET https://www.dictionaryapi.com/api/v3/references/collegiate/json/bank?key=mw-live-key-abcdef123 failed'
+      )
+      expect(safe).not.toInclude('mw-live-key-abcdef123')
+      expect(safe).toInclude('?key=[REDACTED]')
+    } finally {
+      if (previous === undefined) delete process.env.MERRIAM_WEBSTER_API_KEY
+      else process.env.MERRIAM_WEBSTER_API_KEY = previous
+    }
+  })
+
   test('leaves ordinary error messages untouched', () => {
     const message = 'Antidisestablishmentarianism failed to parse after 5000ms'
 

@@ -399,6 +399,8 @@ interface SynthesisOptions {
    * sections already on the wire cannot be retracted.
    */
   onSection?: (section: string, data: unknown) => void
+  /** Fires as soon as histories[0].pronunciation streams in (before lore/ancestry complete). */
+  onEarlyPronunciation?: (pronunciation: string) => void
 }
 
 type LlmCallOptions = SynthesisOptions & {
@@ -424,11 +426,24 @@ async function callLlm(
     }
 
     const onHistory = options.onHistory
+    const onEarlyPronunciation = options.onEarlyPronunciation
     const scanner = createSectionScanner(
       (section, data) => onSection(section, stripNullsDeep(data)),
       onHistory
         ? (section, _index, data) => {
             if (section === 'histories') onHistory(stripNullsDeep(data))
+          }
+        : undefined,
+      onEarlyPronunciation
+        ? (section, index, field, data) => {
+            if (
+              section === 'histories' &&
+              index === 0 &&
+              field === 'pronunciation' &&
+              typeof data === 'string'
+            ) {
+              onEarlyPronunciation(data)
+            }
           }
         : undefined
     )
@@ -553,7 +568,7 @@ function attachSources(result: EtymologyResult, researchContext: ResearchContext
           sourceFamily: record.sourceFamily,
           ...(historyId ? { historyIds: [historyId] } : {}),
           ...(record.data.license ? { license: record.data.license } : {}),
-          ...(record.provider === 'multilingualDictionary'
+          ...(record.provider === 'multilingualDictionary' && !record.data.license
             ? { license: 'Per-entry attribution and license are provided by FreeDictionaryAPI' }
             : {}),
         }
@@ -699,10 +714,12 @@ function enrichScopedHistory(
     word: context.mainWord.word,
     language: LANGUAGES[context.language ?? 'en'].englishName,
   }
-  const compounds = chains.filter(
+  const primaryChains = chains.filter((chain) => !chain.corroborationOnly)
+  const corroborationChains = chains.filter((chain) => chain.corroborationOnly)
+  const compounds = primaryChains.filter(
     (chain) => chain.subject && chain.links.some((link) => link.relation === 'compound_from')
   )
-  const wholeAccount = chains.some(
+  const wholeAccount = primaryChains.some(
     (chain) =>
       (!chain.subject ||
         sameLexeme(chain.subject.word, chain.subject.language, query) ||
@@ -749,7 +766,7 @@ function enrichScopedHistory(
       const key = `${target.language}:${canonicalizeWord(target.form)}`
       if (used.has(key)) throw new Error('Schema validation failed: duplicated source component')
       used.add(key)
-      const evidence = chains.filter((chain) =>
+      const evidence = primaryChains.filter((chain) =>
         merging.includes(chain)
           ? chain.links.some((link) => link === target)
           : chain.subject &&
@@ -759,13 +776,13 @@ function enrichScopedHistory(
       evidence
         .filter((chain) => !merging.includes(chain))
         .forEach((chain) => validateContinuationOrder(branch, chain))
-      enrichAncestryGraph({ branches: [branch] }, evidence)
+      enrichAncestryGraph({ branches: [branch] }, [...evidence, ...corroborationChains])
       if (branch.stages.some((stage) => stage.confidence === 'low'))
         throw new Error('Schema validation failed: component branch has unsupported ancestry')
     }
     // A merge has no stage language field. Its source relationship establishes
     // query-language identity; only its explicit clipping/form path may follow it.
-    const postForms = clippingPath(query, merging[0].subject!, entry, chains)
+    const postForms = clippingPath(query, merging[0].subject!, entry, primaryChains)
     if (!postForms)
       throw new Error(
         'Schema validation failed: compound merge has no source-attested path to the query'
@@ -774,12 +791,12 @@ function enrichScopedHistory(
       if (!postForms.some((lexeme) => sameLexeme(stage.form, stage.stage, lexeme)))
         throw new Error('Schema validation failed: post-merge ancestry is not source-attested')
     }
-    enrichAncestryGraph(
-      { branches: [], postMerge: graph.postMerge },
-      chains.filter(
+    enrichAncestryGraph({ branches: [], postMerge: graph.postMerge }, [
+      ...primaryChains.filter(
         (chain) => !chain.subject || sameLexeme(chain.subject.word, chain.subject.language, query)
-      )
-    )
+      ),
+      ...corroborationChains,
+    ])
   } else {
     if (
       sourceWasei &&
@@ -791,7 +808,7 @@ function enrichScopedHistory(
         'Schema validation failed: Japanese coinage cannot have a whole-word English ancestor'
       )
     for (const branch of graph.branches) {
-      const evidence = chains.filter(
+      const evidence = primaryChains.filter(
         (chain) =>
           !chain.subject ||
           sameLexeme(chain.subject.word, chain.subject.language, query) ||
@@ -801,10 +818,12 @@ function enrichScopedHistory(
       evidence
         .filter((chain) => chain.evidenceScopeId !== entry.evidenceScopeId)
         .forEach((chain) => validateContinuationOrder(branch, chain))
-      enrichAncestryGraph(
-        { branches: [branch] },
-        evidence.filter((chain) => !chain.links.some((link) => link.relation === 'compound_from'))
-      )
+      enrichAncestryGraph({ branches: [branch] }, [
+        ...evidence.filter(
+          (chain) => !chain.links.some((link) => link.relation === 'compound_from')
+        ),
+        ...corroborationChains,
+      ])
       const wholeLinks = evidence
         .filter((chain) => !chain.links.some((link) => link.relation === 'compound_from'))
         .flatMap((chain) => chain.links)
@@ -825,10 +844,10 @@ function enrichScopedHistory(
           )
       }
     }
-    enrichAncestryGraph(
-      { branches: [], postMerge: graph.postMerge },
-      chains.filter((chain) => !chain.subject)
-    )
+    enrichAncestryGraph({ branches: [], postMerge: graph.postMerge }, [
+      ...primaryChains.filter((chain) => !chain.subject),
+      ...corroborationChains,
+    ])
   }
 }
 
@@ -1300,9 +1319,16 @@ export async function synthesizeFromResearch(
             }
           }
         : undefined
+      const onEarlyPronunciation = options?.onEarlyPronunciation
+        ? (pronunciation: string) => {
+            if (wordVerified && languageVerified && !identityError) {
+              options.onEarlyPronunciation?.(pronunciation)
+            }
+          }
+        : undefined
       const attemptOptions =
         attempt === 0
-          ? { ...options, language, onSection, onHistory }
+          ? { ...options, language, onSection, onHistory, onEarlyPronunciation }
           : { model: options?.model, signal: options?.signal, language }
       const generated = await generateEtymologyResponse(userPrompt + correction, attemptOptions)
       addUsage(totalUsage, generated.usage)

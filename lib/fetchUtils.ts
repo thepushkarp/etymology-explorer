@@ -28,6 +28,7 @@ const SOURCE_ORIGINS = [
   'https://api.exa.ai',
   'https://ahdictionary.com',
   'https://www.ahdictionary.com',
+  'https://www.dictionaryapi.com',
   'https://dizionario.internazionale.it',
   'https://dle.rae.es',
   'https://www.asale.org',

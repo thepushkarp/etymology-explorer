@@ -191,6 +191,34 @@ describe('EtymologyCard', () => {
     expect(markup).toContain('title="Listen to Hindi reading (p)"')
   })
 
+  test('renders Merriam-Webster branding and FreeDictionaryAPI attribution when cited', () => {
+    const entry: EtymologyEntry = {
+      ...result('en'),
+      word: 'voluminous',
+      sources: [
+        {
+          name: 'merriamWebster',
+          sourceFamily: 'merriamWebster',
+          word: 'voluminous',
+          url: 'https://www.merriam-webster.com/dictionary/voluminous',
+        },
+        {
+          name: 'multilingualDictionary',
+          sourceFamily: 'wiktionary',
+          word: 'voluminous',
+          url: 'https://en.wiktionary.org/wiki/voluminous',
+        },
+      ],
+    }
+    const markup = renderToStaticMarkup(<EtymologyCard result={entry} />)
+    expect(markup).toContain('/source-icons/merriam-webster-light.png')
+    expect(markup).toContain('/source-icons/merriam-webster-dark.png')
+    expect(markup).toContain('Merriam-Webster&#x27;s Collegiate<sup>®</sup> Dictionary')
+    expect(markup).toContain('Merriam-Webster Inc.')
+    expect(markup).toContain('href="https://freedictionaryapi.com/"')
+    expect(markup).toContain('CC BY-SA 4.0')
+  })
+
   test('omits examples for entries cached before they existed', () => {
     const markup = renderToStaticMarkup(<EtymologyCard result={result('en')} />)
     expect(markup).not.toContain('id="entry-examples"')

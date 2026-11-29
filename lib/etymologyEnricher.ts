@@ -65,8 +65,9 @@ interface MatchResult {
 
 /** Match within the caller's history scope and an explicitly identified language. */
 function findMatches(stage: AncestryStage, chains: ParsedEtymChain[]): MatchResult[] {
-  const matches: MatchResult[] = []
-  if (typeof stage.form !== 'string' || typeof stage.stage !== 'string') return matches
+  const primaryMatches: MatchResult[] = []
+  const corroborationMatches: MatchResult[] = []
+  if (typeof stage.form !== 'string' || typeof stage.stage !== 'string') return primaryMatches
   const normalizedStageLang = canonicalizeWord(normalizeLanguageName(stage.stage))
   const normalizedStageForm = normalize(stage.form)
 
@@ -79,18 +80,22 @@ function findMatches(stage: AncestryStage, chains: ParsedEtymChain[]): MatchResu
           Boolean(link.variants?.some((form) => normalizedStageForm === normalize(form))))
       ) {
         const provider = chain.provider ?? chain.source
-        matches.push({
+        const match: MatchResult = {
           link,
           source: provider,
           family: chain.sourceFamily ?? sourceFamily(provider),
           sourceUrl: chain.sourceUrl,
           evidenceScopeId: chain.evidenceScopeId,
-        })
+        }
+        if (chain.corroborationOnly) corroborationMatches.push(match)
+        else primaryMatches.push(match)
       }
     }
   }
 
-  return matches
+  // Secondary publisher chains corroborate stages already attested by the primary history;
+  // they never rescue an ungrounded stage or introduce a new route on their own.
+  return primaryMatches.length > 0 ? [...primaryMatches, ...corroborationMatches] : primaryMatches
 }
 
 /**

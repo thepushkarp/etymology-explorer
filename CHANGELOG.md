@@ -8,8 +8,17 @@ plain-text bullet under a `###` group. `Unreleased` appears only in beta builds.
 
 ## [Unreleased]
 
+### Added
+
+- Consult Merriam-Webster's Collegiate Dictionary for English word origins, first-known-use dates, and independent corroboration, with attribution on word pages and the FAQ page.
+- Add a Sources and attributions section to the FAQ page and a Source repository link in the site footer.
+
 ### Changed
 
+- Promote etymology-bearing dictionaries ahead of definitions-only Wiktionary stubs and corroborate unambiguous single-history ancestry stages across independent publishers.
+- Pre-warm the primary pronunciation audio in parallel during live synthesis so first playback responds immediately from cache.
+- Expand FreeDictionaryAPI senses-only fallback to Hindi, Urdu, Sanskrit, and Japanese with visible attribution.
+- Update the homepage headline to Where words come from.
 - Fill the search field when clicking an autocomplete suggestion without submitting until you press Enter or click Look up.
 
 ### Fixed

@@ -159,9 +159,9 @@ export function Landing() {
       <SiteHeader />
       <main className="mx-auto w-full max-w-3xl px-4 pt-20 sm:px-6 sm:pt-28">
         <h1 className="animate-rise font-serif text-[clamp(2.4rem,8vw,3.75rem)] leading-[1.05] tracking-tight text-ink">
-          Every word has
+          Where words
           <br />
-          <em className="text-accent">a past.</em>
+          <em className="text-accent">come from.</em>
         </h1>
 
         <div className="animate-rise relative z-20 mt-12 [animation-delay:80ms]">

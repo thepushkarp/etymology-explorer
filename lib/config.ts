@@ -48,6 +48,11 @@ export const CONFIG = {
     timeoutMs: 15_000,
   },
 
+  // Merriam-Webster Collegiate Dictionary API free tier caps at 1,000 queries/day.
+  merriamWebster: {
+    dailyQueryLimit: 950,
+  },
+
   // Cache TTLs (seconds)
   etymologyCacheTTL: 365 * 24 * 60 * 60, // durable corpus: 1 year
   wordPageCacheTTL: 24 * 60 * 60, // Next.js Data Cache for validated hits (invalidated on write via revalidateTag)

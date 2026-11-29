@@ -10,6 +10,7 @@ const ICONS: Record<string, string> = {
   wikidatalexeme: 'wikidata.png',
   multilingualdictionary: 'freedictionary.png',
   americanheritage: 'americanheritage.jpg',
+  merriamwebster: 'merriam-webster-light.png',
   demauro: 'demauro.png',
   dle: 'dle.png',
   americanismos: 'americanismos.png',
