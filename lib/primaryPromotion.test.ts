@@ -229,4 +229,39 @@ describe('fallback-to-primary promotions and multilingual fallback', () => {
       expect(context.mainWord.multilingualDictionary?.license).toContain('FreeDictionaryAPI.com')
     }
   })
+
+  test('preserves Merriam-Webster quota exhaustion and unavailability as incomplete research outcomes', async () => {
+    process.env.MERRIAM_WEBSTER_API_KEY = 'test-mw-key'
+    delete process.env.MERRIAM_WEBSTER_ENABLED
+
+    globalThis.fetch = (async () => new Response('', { status: 404 })) as unknown as typeof fetch
+
+    const exhaustedQuota: MerriamWebsterBudgetRedis = {
+      async eval() {
+        return 'exhausted'
+      },
+    }
+
+    const exhaustedContext = await conductAgenticResearch('voluminous', {
+      language: 'en',
+      skipOptionalSources: true,
+      merriamWebsterBudgetClient: exhaustedQuota,
+    })
+    expect(exhaustedContext.incompleteResearch).toBe(true)
+    expect(
+      exhaustedContext.sourceOutcomes?.find((item) => item.source === 'merriamWebster')?.outcome
+        .status
+    ).toBe('budget_skipped')
+
+    const unavailableContext = await conductAgenticResearch('voluminous', {
+      language: 'en',
+      skipOptionalSources: true,
+      merriamWebsterBudgetClient: null,
+    })
+    expect(unavailableContext.incompleteResearch).toBe(true)
+    expect(
+      unavailableContext.sourceOutcomes?.find((item) => item.source === 'merriamWebster')?.outcome
+        .status
+    ).toBe('unavailable')
+  })
 })

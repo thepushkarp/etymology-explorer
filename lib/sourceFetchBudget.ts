@@ -4,8 +4,8 @@ const sourceBudget = new AsyncLocalStorage<SourceFetchBudget>()
 const phaseBudget = new AsyncLocalStorage<{ budget: SourceFetchBudget; maximum: number }>()
 
 export class SourceFetchBudgetExceeded extends Error {
-  constructor() {
-    super('Source HTTP request budget exhausted')
+  constructor(message = 'Source HTTP request budget exhausted') {
+    super(message)
     this.name = 'SourceFetchBudgetExceeded'
   }
 }

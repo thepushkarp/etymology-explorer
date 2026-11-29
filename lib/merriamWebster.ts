@@ -2,6 +2,7 @@ import { CONFIG } from './config'
 import { fetchWithTimeout } from './fetchUtils'
 import { reserveMerriamWebsterQuery, type MerriamWebsterBudgetRedis } from './merriamWebsterBudget'
 import { canonicalizeWord } from './orthography'
+import { SourceFetchBudgetExceeded } from './sourceFetchBudget'
 import type { SpecialistSourceResult } from './specialistSources'
 import type { WiktionaryEntryGroup } from './wiktionaryEntryGroups'
 
@@ -253,7 +254,12 @@ export async function fetchMerriamWebster(
   if (!apiKey) return []
 
   const quota = await reserveMerriamWebsterQuery(options?.budgetClient)
-  if (quota !== 'reserved') return []
+  if (quota === 'exhausted') {
+    throw new SourceFetchBudgetExceeded('Merriam-Webster daily query limit exhausted')
+  }
+  if (quota === 'unavailable') {
+    throw new Error('Merriam-Webster daily quota accounting is unavailable')
+  }
 
   const normalizedWord = canonicalizeWord(word)
   const publicUrl = `https://www.merriam-webster.com/dictionary/${encodeURIComponent(normalizedWord)}`

@@ -196,7 +196,7 @@ describe('fetchMerriamWebster', () => {
     ).toEqual([])
   })
 
-  test('skips live HTTP when daily quota is exhausted and redacts secret on HTTP errors', async () => {
+  test('propagates quota exhaustion and unavailability without live HTTP and redacts secret on HTTP errors', async () => {
     process.env.MERRIAM_WEBSTER_API_KEY = 'mw-secret-token-xyz'
     delete process.env.MERRIAM_WEBSTER_ENABLED
 
@@ -206,9 +206,12 @@ describe('fetchMerriamWebster', () => {
       return new Response('Forbidden', { status: 403 })
     }) as typeof fetch
 
-    expect(await fetchMerriamWebster('voluminous', undefined, { budgetClient: denyQuota })).toEqual(
-      []
-    )
+    await expect(
+      fetchMerriamWebster('voluminous', undefined, { budgetClient: denyQuota })
+    ).rejects.toThrow('Merriam-Webster daily query limit exhausted')
+    await expect(
+      fetchMerriamWebster('voluminous', undefined, { budgetClient: null })
+    ).rejects.toThrow('Merriam-Webster daily quota accounting is unavailable')
     expect(requests).toHaveLength(0)
 
     try {
