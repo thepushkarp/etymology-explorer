@@ -43,11 +43,15 @@ describe('prewarmPronunciation', () => {
     }) as unknown as typeof fetch
 
     // No Redis configured -> lock acquisition returns unavailable -> skips cleanly.
-    expect(await prewarmPronunciation('voluminous', 'en', '/vəˈluːmɪnəs/')).toBe('skipped')
+    expect(await prewarmPronunciation('voluminous', 'en', '/vəˈluːmɪnəs/', { redis: null })).toBe(
+      'skipped'
+    )
     expect(calls).toHaveLength(0)
 
     delete process.env.ELEVENLABS_API_KEY
-    expect(await prewarmPronunciation('voluminous', 'en', '/vəˈluːmɪnəs/')).toBe('skipped')
+    expect(await prewarmPronunciation('voluminous', 'en', '/vəˈluːmɪnəs/', { redis: null })).toBe(
+      'skipped'
+    )
     expect(calls).toHaveLength(0)
   })
 })

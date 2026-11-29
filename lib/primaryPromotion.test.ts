@@ -27,8 +27,8 @@ describe('fallback-to-primary promotions and multilingual fallback', () => {
     delete process.env.MERRIAM_WEBSTER_ENABLED
 
     globalThis.fetch = (async (input: string | URL | Request) => {
-      const url = String(input)
-      if (url.includes('en.wiktionary.org')) {
+      const { hostname } = new URL(String(input))
+      if (hostname === 'en.wiktionary.org') {
         return Response.json({
           parse: {
             title: 'voluminous',
@@ -42,7 +42,7 @@ describe('fallback-to-primary promotions and multilingual fallback', () => {
           },
         })
       }
-      if (url.includes('dictionaryapi.com')) {
+      if (hostname === 'www.dictionaryapi.com') {
         return Response.json([
           {
             meta: { id: 'voluminous', section: 'alpha' },
@@ -81,8 +81,8 @@ describe('fallback-to-primary promotions and multilingual fallback', () => {
     delete process.env.MERRIAM_WEBSTER_ENABLED
 
     globalThis.fetch = (async (input: string | URL | Request) => {
-      const url = String(input)
-      if (url.includes('en.wiktionary.org') && url.includes('voluminous')) {
+      const parsed = new URL(String(input))
+      if (parsed.hostname === 'en.wiktionary.org' && parsed.search.includes('voluminous')) {
         return Response.json({
           parse: {
             title: 'voluminous',
@@ -97,7 +97,7 @@ describe('fallback-to-primary promotions and multilingual fallback', () => {
           },
         })
       }
-      if (url.includes('dictionaryapi.com')) {
+      if (parsed.hostname === 'www.dictionaryapi.com') {
         return Response.json([
           {
             meta: { id: 'voluminous', section: 'alpha' },
@@ -199,11 +199,11 @@ describe('fallback-to-primary promotions and multilingual fallback', () => {
       ['hi', 'नमस्ते'],
       ['ja', '電話'],
     ] as const) {
-      const requests: string[] = []
+      const hosts: string[] = []
       globalThis.fetch = (async (input: string | URL | Request) => {
-        const url = String(input)
-        requests.push(url)
-        if (url.includes('freedictionaryapi.com')) {
+        const { hostname } = new URL(String(input))
+        hosts.push(hostname)
+        if (hostname === 'freedictionaryapi.com') {
           return Response.json({
             word,
             entries: [
@@ -225,7 +225,7 @@ describe('fallback-to-primary promotions and multilingual fallback', () => {
         language,
         skipOptionalSources: true,
       })
-      expect(requests.filter((url) => url.includes('freedictionaryapi.com'))).toHaveLength(1)
+      expect(hosts.filter((host) => host === 'freedictionaryapi.com')).toHaveLength(1)
       expect(context.mainWord.multilingualDictionary?.license).toContain('FreeDictionaryAPI.com')
     }
   })

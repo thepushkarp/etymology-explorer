@@ -1,11 +1,12 @@
 import { cacheAudio, getCachedAudio } from './cache'
 import { CONFIG } from './config'
-import { getCostMode } from './costGuard'
+import { getCostMode, type CostGuardRedis } from './costGuard'
 import { generatePronunciation, isElevenLabsConfigured } from './elevenlabs'
 import { safeError } from './errorUtils'
 import { LANGUAGES, languageFromName, type LanguageCode } from './languages'
 import { pronunciationKey, pronunciationSegments } from './pronunciation'
-import { releaseLock, tryAcquireLock } from './singleflight'
+import { getRedis } from './redis'
+import { releaseLock, tryAcquireLock, type SingleflightRedis } from './singleflight'
 import { canonicalizeWord, isValidWord } from './validation'
 
 /**
@@ -32,12 +33,16 @@ export function primarySpeechIpa(
 export async function prewarmPronunciation(
   word: string,
   language: LanguageCode,
-  pronunciation?: string
+  pronunciation?: string,
+  options?: { redis?: (SingleflightRedis & CostGuardRedis) | null }
 ): Promise<'cached' | 'generated' | 'skipped'> {
   if (!CONFIG.features.pronunciationEnabled || !isElevenLabsConfigured()) return 'skipped'
   if (!LANGUAGES[language].ttsLanguageCode) return 'skipped'
   const normalized = canonicalizeWord(word)
   if (!normalized || !isValidWord(normalized)) return 'skipped'
+
+  const redis = options && 'redis' in options ? options.redis : getRedis()
+  if (!redis) return 'skipped'
 
   const ipa = primarySpeechIpa(language, pronunciation)
 
@@ -50,8 +55,8 @@ export async function prewarmPronunciation(
 
   const lockKey = `lock:${pronunciationKey(normalized, language, ipa)}`
   const [acquisition, costMode] = await Promise.all([
-    tryAcquireLock(lockKey),
-    CONFIG.features.forceCacheOnly ? Promise.resolve('cache_only' as const) : getCostMode(),
+    tryAcquireLock(lockKey, redis),
+    CONFIG.features.forceCacheOnly ? Promise.resolve('cache_only' as const) : getCostMode(redis),
   ])
   // Skip when Redis is unavailable (cannot persist) or another request is already generating it.
   if (acquisition.status !== 'acquired') return 'skipped'
@@ -68,6 +73,6 @@ export async function prewarmPronunciation(
     console.error('[PronunciationPrewarm] Generation failed:', safeError(error))
     return 'skipped'
   } finally {
-    await releaseLock(lockKey, acquisition.token)
+    await releaseLock(lockKey, acquisition.token, redis)
   }
 }
