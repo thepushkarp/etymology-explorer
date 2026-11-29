@@ -8,6 +8,8 @@ import type { SourceData, SourceFamilyId, SourceProviderId } from './types'
 import { cleanWiktionaryHtml, type WiktionaryEntryGroup } from './wiktionaryEntryGroups'
 import { fetchJmdict } from './jmdict'
 import { fetchJapaneseHistorical } from './japaneseHistorical'
+import { fetchMerriamWebster, isMerriamWebsterEnabled } from './merriamWebster'
+import type { MerriamWebsterBudgetRedis } from './merriamWebsterBudget'
 
 export interface SpecialistSourceResult {
   provider: SourceProviderId
@@ -16,13 +18,25 @@ export interface SpecialistSourceResult {
   data: SourceData
 }
 
+export interface SpecialistFetchOptions {
+  merriamWebsterBudgetClient?: MerriamWebsterBudgetRedis | null
+}
+
 export interface SpecialistProvider {
   id: string
   family: string
   languages: readonly LanguageCode[]
   /** Versioned local indexes do not need a second, potentially stale Redis copy. */
   local?: boolean
-  fetch(word: string, signal?: AbortSignal): Promise<SpecialistSourceResult[]>
+  /** Restrict quota-limited APIs (e.g. Merriam-Webster free tier) to primary lookups. */
+  primaryOnly?: boolean
+  /** Optional runtime gate (e.g. API key presence). */
+  isEnabled?: () => boolean
+  fetch(
+    word: string,
+    signal?: AbortSignal,
+    options?: SpecialistFetchOptions
+  ): Promise<SpecialistSourceResult[]>
 }
 
 interface Element {
@@ -129,6 +143,7 @@ function group(
     anchor: id,
     level: 2,
     text,
+    etymologyText: etymology || undefined,
     sourceUrl,
     sections: etymology
       ? [
@@ -498,6 +513,15 @@ async function fetchMichaelis(
 /** Central orchestration owns source caching and scheduling against the HTTP budget. */
 export const SPECIALIST_PROVIDERS: readonly SpecialistProvider[] = [
   { id: 'americanHeritage', family: 'americanHeritage', languages: ['en'], fetch: fetchAhd },
+  {
+    id: 'merriamWebster',
+    family: 'merriamWebster',
+    languages: ['en'],
+    primaryOnly: true,
+    isEnabled: isMerriamWebsterEnabled,
+    fetch: (word, signal, options) =>
+      fetchMerriamWebster(word, signal, { budgetClient: options?.merriamWebsterBudgetClient }),
+  },
   { id: 'deMauro', family: 'deMauro', languages: ['it'], fetch: fetchDeMauro },
   { id: 'dle', family: 'raeAsale', languages: ['es'], fetch: fetchDle },
   { id: 'americanismos', family: 'raeAsale', languages: ['es'], fetch: fetchDamer },

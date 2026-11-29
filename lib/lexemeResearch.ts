@@ -20,6 +20,7 @@ import { sourceEvidenceRole } from './researchSources'
 import { cacheSource, cacheSourceBundle, getCachedSourceBundle } from './sourceCache'
 import { createExaSession, type ExaResponse, type ExaDocument } from './exa'
 import type { ExaBudgetRedis } from './exaBudget'
+import type { MerriamWebsterBudgetRedis } from './merriamWebsterBudget'
 import { safeError } from './errorUtils'
 import { SourceFetchBudget, SourceFetchBudgetExceeded } from './sourceFetchBudget'
 import type {
@@ -233,6 +234,7 @@ export function createLexemeResearchSession(options: {
   signal?: AbortSignal
   onProgress?: (event: StreamEvent) => void
   exaBudgetClient?: ExaBudgetRedis | null
+  merriamWebsterBudgetClient?: MerriamWebsterBudgetRedis | null
 }) {
   const { budget, signal } = options
   const memo = new Map<string, Promise<LexemeLookupResult>>()
@@ -367,19 +369,25 @@ export function createLexemeResearchSession(options: {
         general.push(simple('dicionarioAberto', () => fetchDicionarioAberto(word, signal)))
     }
     const specialized: SourceJob[] = language
-      ? SPECIALIST_PROVIDERS.filter((provider) => provider.languages.includes(language)).map(
-          (provider) => ({
-            id: provider.id,
-            run: async () => {
-              if (provider.local) return found(await provider.fetch(word, signal))
-              const cached = await getCachedSourceBundle(provider.id, word, heading)
-              if (cached) return found(cached)
-              const records = await provider.fetch(word, signal)
-              await cacheSourceBundle(provider.id, word, heading, records)
-              return found(records)
-            },
-          })
-        )
+      ? SPECIALIST_PROVIDERS.filter(
+          (provider) =>
+            provider.languages.includes(language) &&
+            (!provider.isEnabled || provider.isEnabled()) &&
+            (!provider.primaryOnly || Boolean(settings.primary))
+        ).map((provider) => ({
+          id: provider.id,
+          run: async () => {
+            const fetchOptions = {
+              merriamWebsterBudgetClient: options.merriamWebsterBudgetClient,
+            }
+            if (provider.local) return found(await provider.fetch(word, signal, fetchOptions))
+            const cached = await getCachedSourceBundle(provider.id, word, heading)
+            if (cached) return found(cached)
+            const records = await provider.fetch(word, signal, fetchOptions)
+            await cacheSourceBundle(provider.id, word, heading, records)
+            return found(records)
+          },
+        }))
       : HISTORICAL_SOURCES.filter((provider) => provider.languages.includes(heading)).map(
           (provider) => ({
             id: provider.id,

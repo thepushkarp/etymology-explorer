@@ -19,6 +19,10 @@ export function SourcesSection({ sources }: { sources: SourceReference[] }) {
   const jmdict = sources.find(
     (source) => source.license && (source.name === 'jmdict' || source.sourceFamily === 'jmdict')
   )
+  const merriamWebster = sources.some(
+    (source) => source.name === 'merriamWebster' || source.sourceFamily === 'merriamWebster'
+  )
+  const freeDictionary = sources.some((source) => source.name === 'multilingualDictionary')
   return (
     <Section id="entry-sources" title="Sources">
       <ul className="space-y-2 text-sm">
@@ -45,6 +49,65 @@ export function SourcesSection({ sources }: { sources: SourceReference[] }) {
           </li>
         ))}
       </ul>
+      {merriamWebster && (
+        <div className="mt-5 flex items-center gap-3 text-sm text-muted">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src="/source-icons/merriam-webster-light.png"
+            alt="Merriam-Webster logo"
+            width={50}
+            height={50}
+            loading="lazy"
+            decoding="async"
+            className="size-[50px] shrink-0 object-contain dark:hidden"
+          />
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src="/source-icons/merriam-webster-dark.png"
+            alt="Merriam-Webster logo"
+            width={50}
+            height={50}
+            loading="lazy"
+            decoding="async"
+            className="hidden size-[50px] shrink-0 object-contain dark:block"
+          />
+          <p>
+            Etymologies, first-known-use dates, and definitions include material from{' '}
+            <a
+              href="https://www.merriam-webster.com/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="link"
+            >
+              Merriam-Webster&apos;s Collegiate<sup>®</sup> Dictionary
+            </a>{' '}
+            (Merriam-Webster Inc.).
+          </p>
+        </div>
+      )}
+      {freeDictionary && (
+        <p className="mt-4 text-sm text-muted">
+          Lexical fallback data via{' '}
+          <a
+            href="https://freedictionaryapi.com/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="link"
+          >
+            FreeDictionaryAPI.com
+          </a>
+          , sourced from Wiktionary under{' '}
+          <a
+            href="https://creativecommons.org/licenses/by-sa/4.0/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="link"
+          >
+            CC BY-SA 4.0
+          </a>
+          .
+        </p>
+      )}
       {jmdict && (
         <p className="mt-4 text-sm text-muted">
           JMdict data by the{' '}

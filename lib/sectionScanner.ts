@@ -30,7 +30,9 @@ export interface SectionScanner {
 export function createSectionScanner(
   onSection: (section: string, data: unknown) => void,
   /** Closed object elements of top-level arrays, before the enclosing array closes. */
-  onArrayObject?: (section: string, index: number, data: unknown) => void
+  onArrayObject?: (section: string, index: number, data: unknown) => void,
+  /** Optional early callback for string fields closed inside the first element of a top-level array. */
+  onArrayObjectField?: (section: string, index: number, field: string, data: unknown) => void
 ): SectionScanner {
   let buffer = ''
   let pos = 0
@@ -43,6 +45,7 @@ export function createSectionScanner(
   let valueStart = -1
   let arrayObjectStart = -1
   let arrayIndex = 0
+  let emittedEarlyPronunciation = false
 
   const emit = (rawValue: string): void => {
     let data: unknown
@@ -135,6 +138,27 @@ export function createSectionScanner(
               escaped = true
             } else if (char === '"') {
               inString = false
+              if (
+                onArrayObjectField &&
+                !emittedEarlyPronunciation &&
+                key === 'histories' &&
+                arrayIndex === 0 &&
+                arrayObjectStart >= 0 &&
+                depth === 2
+              ) {
+                const match = /"pronunciation"\s*:\s*("(?:\\.|[^"\\])*")$/.exec(
+                  buffer.slice(arrayObjectStart, pos + 1)
+                )
+                if (match) {
+                  try {
+                    const value = JSON.parse(match[1]) as string
+                    emittedEarlyPronunciation = true
+                    onArrayObjectField(key, arrayIndex, 'pronunciation', value)
+                  } catch {
+                    // Malformed slice; full object parsing will handle it.
+                  }
+                }
+              }
             }
           } else if (char === '"') {
             inString = true

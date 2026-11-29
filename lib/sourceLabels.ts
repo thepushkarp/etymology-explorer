@@ -9,6 +9,7 @@ const SOURCE_LABELS: Record<string, string> = {
   wikidatalexeme: 'Wikidata Lexemes',
   dicionarioaberto: 'Dicionário Aberto',
   americanheritage: 'American Heritage',
+  merriamwebster: "Merriam-Webster's Collegiate® Dictionary",
   demauro: 'De Mauro',
   dle: 'RAE / ASALE',
   americanismos: 'Americanismos',

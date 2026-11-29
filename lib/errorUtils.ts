@@ -20,6 +20,7 @@ const SECRET_ENV_VARS = [
   'KV_REST_API_TOKEN',
   'ELEVENLABS_API_KEY',
   'EXA_API_KEY',
+  'MERRIAM_WEBSTER_API_KEY',
   'ADMIN_SECRET',
 ] as const
 
@@ -47,6 +48,9 @@ export function safeError(error: unknown): string {
     pattern.lastIndex = 0
     message = message.replace(pattern, '[REDACTED]')
   }
+
+  // Redact API keys passed in query strings (e.g. ?key=... for Merriam-Webster).
+  message = message.replace(/([?&](?:api[_-]?)?key=)[^&\s"'<>]+/gi, '$1[REDACTED]')
 
   // Exact-value redaction of configured secrets — catches shapes the
   // patterns above miss (e.g. tokens embedded in URLs or JSON payloads).

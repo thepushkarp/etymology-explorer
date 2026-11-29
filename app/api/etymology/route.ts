@@ -39,6 +39,8 @@ import {
   attemptPromotion,
 } from '@/lib/singleflight'
 import { incrCounter, incrLanguageCounter } from '@/lib/counters'
+import { pronunciationKey } from '@/lib/pronunciation'
+import { prewarmPronunciation, primarySpeechIpa } from '@/lib/pronunciationPrewarm'
 import { safeError } from '@/lib/errorUtils'
 import { getEnv } from '@/lib/env'
 import { CONFIG } from '@/lib/config'
@@ -546,6 +548,20 @@ export async function GET(request: NextRequest) {
         )
           attempted.add(hint)
         const incompleteLanguages = new Set<LanguageCode>()
+        const prewarmedAudioKeys = new Set<string>()
+        const scheduleAudioPrewarm = (language: LanguageCode, pronunciation?: string) => {
+          if (request.signal.aborted) return
+          const ipa = primarySpeechIpa(language, pronunciation)
+          const key = pronunciationKey(normalizedWord, language, ipa)
+          if (prewarmedAudioKeys.has(key)) return
+          prewarmedAudioKeys.add(key)
+          // Start immediately in parallel with remaining LLM synthesis, and register with
+          // after() so serverless runtimes let the Redis write and lock release complete.
+          const task = prewarmPronunciation(normalizedWord, language, pronunciation).then(
+            () => undefined
+          )
+          deferCounter(() => task)
+        }
         const outcomes = await Promise.allSettled(
           languages.map(async (language): Promise<EtymologyResult | null> => {
             const progress = emit ? (event: StreamEvent) => emit({ ...event, language }) : undefined
@@ -575,6 +591,8 @@ export async function GET(request: NextRequest) {
             try {
               const synthesis = await synthesizeFromResearch(research, {
                 signal: request.signal,
+                onEarlyPronunciation: (pronunciation) =>
+                  scheduleAudioPrewarm(language, pronunciation),
                 ...(progress
                   ? {
                       onSection: (section: string, data: unknown) =>
@@ -584,6 +602,7 @@ export async function GET(request: NextRequest) {
               })
               trackSpend(synthesis.usage)
               attempted.add(language)
+              scheduleAudioPrewarm(language, synthesis.result.pronunciation)
               return synthesis.result
             } catch (error) {
               trackSpend(getLlmUsageFromError(error))

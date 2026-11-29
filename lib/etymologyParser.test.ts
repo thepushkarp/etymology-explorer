@@ -151,3 +151,15 @@ test('historical forms preserve internal joiners and reject invalid joiner bound
     expect(parseWiktionaryText(`From Hindi ${form}.`, 'word').links).toEqual([])
   }
 })
+
+test('parses Merriam-Webster opening Etymology clauses, First Known Use dates, and omits corroborationOnly chains from prompts', () => {
+  const mwText =
+    'voluminous (adjective)\nFirst Known Use: 1611 (in sense 3)\nEtymology: Late Latin voluminosus, from Latin volumin-, volumen'
+  const chain = parseDictionaryText(mwText, 'voluminous', 'merriamWebster')
+  expect(chain.dateAttested).toBe('1611')
+  expect(chain.links.map(({ language, form }) => [language, form])).toEqual([
+    ['Late Latin', 'voluminosus'],
+    ['Latin', 'volumin-'],
+  ])
+  expect(formatParsedChainsForPrompt([{ ...chain, corroborationOnly: true }])).toBe('')
+})

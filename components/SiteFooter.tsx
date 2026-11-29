@@ -17,16 +17,29 @@ export const SiteFooter = memo(function SiteFooter() {
           </Link>
         ))}
       </nav>
-      <p className="ml-auto">
-        Made by{' '}
+      <p className="ml-auto flex items-center gap-2">
         <a
-          href="https://www.thepushkarp.com/"
+          href="https://github.com/thepushkarp/etymology-explorer"
           target="_blank"
           rel="noopener noreferrer"
           className="link"
         >
-          Pushkar
+          Source
         </a>
+        <span aria-hidden="true" className="text-rule">
+          |
+        </span>
+        <span>
+          Made by{' '}
+          <a
+            href="https://www.thepushkarp.com/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="link"
+          >
+            Pushkar
+          </a>
+        </span>
       </p>
     </footer>
   )

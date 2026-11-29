@@ -18,6 +18,8 @@ const ServerEnvSchema = z.object({
   ELEVENLABS_API_KEY: optionalString(),
   EXA_API_KEY: optionalString(),
   EXA_ENABLED: z.enum(['true', 'false']).optional(),
+  MERRIAM_WEBSTER_API_KEY: optionalString(),
+  MERRIAM_WEBSTER_ENABLED: z.enum(['true', 'false']).optional(),
 })
 
 type ServerEnv = z.infer<typeof ServerEnvSchema>

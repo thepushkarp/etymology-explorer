@@ -82,7 +82,9 @@ export function buildLexicalResearchGraph(
       senseIds: [],
     }
 
-    const historyChains = chains.filter((chain) => chain.historyId === context.id)
+    const historyChains = chains.filter(
+      (chain) => !chain.corroborationOnly && chain.historyId === context.id
+    )
     const nodeIds = [queryNodeId]
     const edgeIds: string[] = []
     const evidenceScopes = new Set([context.evidenceScopeId])

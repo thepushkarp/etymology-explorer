@@ -31,6 +31,7 @@ import {
 } from './openrouterResponses'
 import { LANGUAGES, languageFromName, lexicalLanguageName, type LanguageCode } from './languages'
 import type { ExaBudgetRedis } from './exaBudget'
+import type { MerriamWebsterBudgetRedis } from './merriamWebsterBudget'
 import { buildLexicalResearchGraph } from './lexemeGraph'
 import { deriveEntryContexts } from './lexemeEntries'
 import { SourceFetchBudget } from './sourceFetchBudget'
@@ -168,23 +169,66 @@ function recordLookup(context: ResearchContext, result: LexemeLookupResult): voi
   }
 }
 
+function hasJapaneseDefinitionRef(source: SourceRecord | undefined): boolean {
+  return Boolean(
+    source?.data.entryGroups?.some((group) =>
+      group.sections.some((section) => section.japaneseDefinitions?.some((def) => def.target))
+    )
+  )
+}
+
 function primarySource(sources: SourceRecord[], language?: LanguageCode): SourceRecord | undefined {
   const find = (provider: string) => sources.find((source) => source.provider === provider)
-  return language && LANGUAGES[language].historyPrimary === 'english'
-    ? (find('wiktionaryEnglish') ??
-        find('wiktionary') ??
-        find('wiktionaryNative') ??
-        sources.find((source) => sourceEvidenceRole(source) === 'etymology'))
-    : !language || language === 'en'
-      ? (find('wiktionary') ??
-        find('etymonline') ??
-        sources.find((source) => sourceEvidenceRole(source) === 'etymology'))
-      : ((find('wiktionaryNative')?.data.entryGroups?.length
-          ? find('wiktionaryNative')
-          : undefined) ??
-        find('wiktionaryEnglish') ??
-        find('wiktionaryNative') ??
-        sources.find((source) => sourceEvidenceRole(source) === 'etymology'))
+  const withEtymology = (source: SourceRecord | undefined) =>
+    source && hasEtymologicalText([source]) ? source : undefined
+  const specialistWithEtymology = () =>
+    sources.find(
+      (source) =>
+        sourceEvidenceRole(source) === 'etymology' &&
+        !source.provider.startsWith('wiktionary') &&
+        source.provider !== 'etymonline' &&
+        hasEtymologicalText([source])
+    )
+  const anyEtymologyRole = () =>
+    sources.find((source) => sourceEvidenceRole(source) === 'etymology')
+
+  if (language && LANGUAGES[language].historyPrimary === 'english') {
+    const english = find('wiktionaryEnglish')
+    return (
+      withEtymology(english) ??
+      (language === 'ja' && hasJapaneseDefinitionRef(english) ? english : undefined) ??
+      withEtymology(find('wiktionary')) ??
+      withEtymology(find('wiktionaryNative')) ??
+      specialistWithEtymology() ??
+      english ??
+      find('wiktionary') ??
+      find('wiktionaryNative') ??
+      anyEtymologyRole()
+    )
+  }
+  if (!language || language === 'en') {
+    return (
+      withEtymology(find('wiktionary')) ??
+      withEtymology(find('etymonline')) ??
+      specialistWithEtymology() ??
+      find('wiktionary') ??
+      find('etymonline') ??
+      anyEtymologyRole()
+    )
+  }
+  const nativeGrouped = find('wiktionaryNative')?.data.entryGroups?.length
+    ? find('wiktionaryNative')
+    : undefined
+  return (
+    withEtymology(nativeGrouped) ??
+    withEtymology(find('wiktionaryEnglish')) ??
+    withEtymology(find('wiktionaryNative')) ??
+    specialistWithEtymology() ??
+    nativeGrouped ??
+    find('wiktionaryEnglish') ??
+    find('wiktionaryNative') ??
+    anyEtymologyRole()
+  )
 }
 
 function entryChains(entry: ResearchEntryContext, word: string): ParsedEtymChain[] {
@@ -255,6 +299,45 @@ function scopeHistories(context: ResearchContext): void {
       if (titles.length > 1) entry.sourceTitle = title
       entries.push(entry)
       if (sourceEvidenceRole(primary) === 'etymology') chains.push(...entryChains(entry, title))
+    }
+    // When both the primary source and an independent secondary etymology publisher
+    // have a single unambiguous entry for this exact spelling, attach the secondary
+    // parsed chain as corroboration-only evidence (never altering history boundaries).
+    if (
+      histories.length === 1 &&
+      histories[0].entryKind === 'lemma' &&
+      sourceEvidenceRole(primary) === 'etymology'
+    ) {
+      const entry = histories[0]
+      for (const secondary of records) {
+        if (
+          secondary.provider === primary.provider ||
+          secondary.sourceFamily === primary.sourceFamily ||
+          sourceEvidenceRole(secondary) !== 'etymology'
+        )
+          continue
+        const secondaryGroups = secondary.data.entryGroups
+        if (secondaryGroups && secondaryGroups.length !== 1) continue
+        const singleGroup = secondaryGroups?.[0]
+        const rawEtymology = singleGroup?.etymologyText?.trim()
+        const text = rawEtymology
+          ? `Etymology: ${rawEtymology}`
+          : (singleGroup?.text ?? secondary.data.text)
+        const parsed =
+          secondary.provider === 'etymonline'
+            ? parseEtymonlineText(text, title)
+            : parseDictionaryText(text, title, secondary.provider)
+        if (!parsed.links.length) continue
+        chains.push({
+          ...parsed,
+          provider: secondary.provider,
+          sourceFamily: secondary.sourceFamily,
+          historyId: entry.id,
+          evidenceScopeId: entry.evidenceScopeId,
+          sourceUrl: singleGroup?.sourceUrl ?? secondary.data.url,
+          corroborationOnly: true,
+        })
+      }
     }
   }
   // A secondary dictionary can attest a spelling even when the primary
@@ -412,7 +495,8 @@ export function ancestorCandidates(context: ResearchContext): ExpansionCandidate
     word: context.mainWord.word,
     language: context.language ?? 'en',
   })
-  for (const chain of context.parsedChains ?? [])
+  for (const chain of context.parsedChains ?? []) {
+    if (chain.corroborationOnly) continue
     for (const link of chain.links) {
       const lexeme = { word: link.form, language: link.language }
       const key = researchLexemeKey(lexeme)
@@ -436,6 +520,7 @@ export function ancestorCandidates(context: ResearchContext): ExpansionCandidate
       }
       selected.set(key, bindings)
     }
+  }
   return [...selected.values()].flat()
 }
 
@@ -1029,6 +1114,7 @@ export async function conductAgenticResearch(
     signal?: AbortSignal
     language?: LanguageCode
     exaBudgetClient?: ExaBudgetRedis | null
+    merriamWebsterBudgetClient?: MerriamWebsterBudgetRedis | null
     session?: LexemeResearchSession
     budget?: SourceFetchBudget
   },
@@ -1053,6 +1139,7 @@ export async function conductAgenticResearch(
       signal,
       onProgress: progress,
       exaBudgetClient: options?.exaBudgetClient,
+      merriamWebsterBudgetClient: options?.merriamWebsterBudgetClient,
     })
   const context: ResearchContext = {
     language,
@@ -1078,7 +1165,7 @@ export async function conductAgenticResearch(
               normalizedWord,
               entry.text,
               null,
-              parsed.filter((chain) => chain.historyId === entry.id)
+              parsed.filter((chain) => !chain.corroborationOnly && chain.historyId === entry.id)
             )
           ),
         ]),
