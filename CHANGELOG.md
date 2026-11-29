@@ -8,6 +8,8 @@ plain-text bullet under a `###` group. `Unreleased` appears only in beta builds.
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-11-29
+
 ### Added
 
 - Consult Merriam-Webster's Collegiate Dictionary for English word origins, first-known-use dates, and independent corroboration, with attribution on word pages and the FAQ page.
