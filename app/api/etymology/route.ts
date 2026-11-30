@@ -632,7 +632,7 @@ export async function GET(request: NextRequest) {
             word: normalizedWord,
             language,
             kind: failure.kind,
-            cause: safeError(error).slice(0, 300),
+            cause: safeError(error).slice(0, 600),
           })
           if (error && typeof error === 'object') loggedFailures.add(error)
           emit?.({
@@ -919,7 +919,7 @@ export async function GET(request: NextRequest) {
         language: request.nextUrl.searchParams.get('language'),
         status: classified.status,
         kind,
-        cause: safeError(error).slice(0, 300),
+        cause: safeError(error).slice(0, 600),
         ms: Date.now() - startedAt,
       })
     }

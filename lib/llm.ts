@@ -591,6 +591,20 @@ function attachSources(result: EtymologyResult, researchContext: ResearchContext
   return result
 }
 
+function identityDiff(fields: string[], history: object, candidate: object | undefined): string {
+  const brief = (value: unknown) => {
+    const text = JSON.stringify(value) ?? 'undefined'
+    return text.length > 80 ? `${text.slice(0, 77)}...` : text
+  }
+  if (!candidate) return '(no source-defined history has this id)'
+  return `(${fields
+    .map(
+      (field) =>
+        `${field}: expected ${brief((candidate as Record<string, unknown>)[field])}, got ${brief((history as Record<string, unknown>)[field])}`
+    )
+    .join('; ')})`
+}
+
 function sameStrings(left: string[], right: string[]): boolean {
   if (left.length !== right.length) return false
   const sortedRight = [...right].sort()
@@ -1073,15 +1087,21 @@ function finalizeHistories(result: EtymologyResult, researchContext: ResearchCon
       ? history.formOf?.word === candidate.formOf.word &&
         history.formOf.language === candidate.formOf.language
       : history.formOf === undefined
-    if (
-      !candidate ||
-      history.queryNodeId !== candidate.queryNodeId ||
-      history.lemmaNodeId !== candidate.lemmaNodeId ||
-      history.entryKind !== candidate.entryKind ||
-      !formOfMatches ||
-      !sameStrings(history.evidenceScopeIds, candidate.evidenceScopeIds)
-    ) {
-      throw new Error(`Schema validation failed: history identity changed for ${history.id}`)
+    const changed = !candidate
+      ? ['id']
+      : [
+          history.queryNodeId !== candidate.queryNodeId && 'queryNodeId',
+          history.lemmaNodeId !== candidate.lemmaNodeId && 'lemmaNodeId',
+          history.entryKind !== candidate.entryKind && 'entryKind',
+          !formOfMatches && 'formOf',
+          !sameStrings(history.evidenceScopeIds, candidate.evidenceScopeIds) && 'evidenceScopeIds',
+        ].filter((field): field is string => Boolean(field))
+    if (changed.length) {
+      // Name each differing field with both values, so production logs show what the model changed.
+      throw new Error(
+        `Schema validation failed: history identity changed for ${history.id} ` +
+          identityDiff(changed, history, candidate)
+      )
     }
 
     validateHistoryGraph(history, researchContext)
@@ -1373,7 +1393,7 @@ export async function synthesizeFromResearch(
           language,
           attempt: attempt + 1,
           kind: retryTransport ? 'transient' : malformed ? 'malformed' : 'validation',
-          cause: safeError(error).slice(0, 200),
+          cause: safeError(error).slice(0, 400),
         })
         if (publishedSections.size) options?.onSection?.('synthesis_reset', null)
         continue

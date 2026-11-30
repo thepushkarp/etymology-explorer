@@ -271,7 +271,9 @@ test('a changed evidence scope fails before an identity can be published', () =>
     ...context.lexicalGraph!.histories[0],
     evidenceScopeIds: ['scope1'],
   }
-  expect(() => finalizeResult(result, context)).toThrow('history identity changed')
+  expect(() => finalizeResult(result, context)).toThrow(
+    'evidenceScopeIds: expected ["scope1"], got ["someone-elses-scope"]'
+  )
 })
 
 test('an encyclopedia-only history cannot establish a lexical ancestry', () => {
