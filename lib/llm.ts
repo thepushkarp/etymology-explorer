@@ -26,6 +26,7 @@ import {
   createOpenRouterResponse,
   extractOutputText,
   extractUsage,
+  getLlmUsageFromError,
   OpenRouterHttpError,
   streamOpenRouterResponse,
 } from './openrouterResponses'
@@ -60,30 +61,6 @@ class MalformedModelOutputError extends Error {
     this.name = 'MalformedModelOutputError'
     this.usage = usage
   }
-}
-
-/**
- * Extract the LLM usage attached to a synthesis error, if any. Errors thrown
- * AFTER the model ran (malformed output, post-processing schema failures)
- * carry the billed usage so callers can still record the spend; transport
- * errors (timeouts, aborts) carry none.
- */
-export function getLlmUsageFromError(error: unknown): LlmUsage | undefined {
-  if (!error || typeof error !== 'object' || !('usage' in error)) {
-    return undefined
-  }
-
-  const usage = (error as { usage?: unknown }).usage
-  if (!usage || typeof usage !== 'object') {
-    return undefined
-  }
-
-  const maybe = usage as { inputTokens?: unknown; outputTokens?: unknown }
-  if (typeof maybe.inputTokens !== 'number' || typeof maybe.outputTokens !== 'number') {
-    return undefined
-  }
-
-  return usage as LlmUsage
 }
 
 function addUsage(total: LlmUsage, delta: LlmUsage): void {

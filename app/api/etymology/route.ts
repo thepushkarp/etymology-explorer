@@ -7,7 +7,8 @@ import type {
   WordEntry,
   LookupResolution,
 } from '@/lib/types'
-import { synthesizeFromResearch, getLlmUsageFromError, isTransientSynthesisError } from '@/lib/llm'
+import { synthesizeFromResearch, isTransientSynthesisError } from '@/lib/llm'
+import { getLlmUsageFromError } from '@/lib/openrouterResponses'
 import { conductAgenticResearch, hasCredibleMainSource } from '@/lib/research'
 import { createLexemeResearchSession } from '@/lib/lexemeResearch'
 import { resolveEntryLanguages } from '@/lib/entryLanguages'

@@ -27,6 +27,7 @@ import { classifyApiError } from './apiError'
 import {
   buildRootExtractionRequest,
   createOpenRouterResponse,
+  getLlmUsageFromError,
   extractOutputText,
   extractUsage,
 } from './openrouterResponses'
@@ -878,11 +879,7 @@ Return the JSON object only, no explanation:`
   } catch (error) {
     if (signal?.aborted || classifyApiError(error).status === 422) throw error
     logRootExtractionFailure(error)
-    const usage =
-      error && typeof error === 'object' && 'usage' in error
-        ? (error as { usage?: LlmUsage }).usage
-        : undefined
-    return { roots: [], usage: usage ?? null }
+    return { roots: [], usage: getLlmUsageFromError(error) ?? null }
   }
 
   // The call was billed even if the output is unusable — always report usage.
@@ -1349,11 +1346,7 @@ export async function conductAgenticResearch(
       await rootWork.catch((failure) => {
         rootError = failure
       })
-    const usage =
-      context.llmUsage ??
-      (rootError && typeof rootError === 'object' && 'usage' in rootError
-        ? (rootError as { usage?: LlmUsage }).usage
-        : undefined)
+    const usage = context.llmUsage ?? getLlmUsageFromError(rootError)
     if (usage) {
       const failure = error instanceof Error ? error : new Error(String(error))
       Object.assign(failure, { usage })

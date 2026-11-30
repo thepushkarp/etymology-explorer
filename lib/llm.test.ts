@@ -1,10 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import {
-  finalizeResult,
-  synthesizeFromResearch,
-  getLlmUsageFromError,
-  isRecoverableValidationError,
-} from '@/lib/llm'
+import { finalizeResult, synthesizeFromResearch, isRecoverableValidationError } from '@/lib/llm'
+import { getLlmUsageFromError } from '@/lib/openrouterResponses'
 import { scopeHistories } from './research'
 import { etymologyResult } from './testSupport/etymologyResult'
 import type { EtymologyResult, ResearchContext } from './types'

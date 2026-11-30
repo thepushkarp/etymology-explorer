@@ -1,7 +1,12 @@
 import { z } from 'zod'
 import { CONFIG } from './config'
 import { getCostMode, recordSpend } from './costGuard'
-import { createOpenRouterResponse, extractOutputText, extractUsage } from './openrouterResponses'
+import {
+  createOpenRouterResponse,
+  extractOutputText,
+  extractUsage,
+  getLlmUsageFromError,
+} from './openrouterResponses'
 import { getRedis } from './redis'
 import { releaseLock, tryAcquireLock } from './singleflight'
 import { safeError } from './errorUtils'
@@ -147,8 +152,7 @@ export async function proposeLookup(
     await save(parsed)
     return parsed.candidates
   } catch (error) {
-    if (!usage && error && typeof error === 'object' && 'usage' in error)
-      usage = error.usage as LlmUsage
+    usage ??= getLlmUsageFromError(error)
     signal?.throwIfAborted()
     if (error instanceof LookupProposalUnavailable) throw error
     logProposal({
