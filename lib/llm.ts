@@ -20,6 +20,7 @@ import { EtymologyResultSchema } from './schemas/etymology'
 import { stripNullsDeep } from './schemas/llm-schema'
 import { createSectionScanner } from './sectionScanner'
 import { CONFIG } from './config'
+import { usageToUSD } from './costGuard'
 import {
   assertCompleteResponse,
   buildSynthesisRequest,
@@ -64,11 +65,13 @@ class MalformedModelOutputError extends Error {
 }
 
 function addUsage(total: LlmUsage, delta: LlmUsage): void {
+  // usageToUSD prefers costUSD over tokens, so once any attempt reports a cost,
+  // price the token-only attempts too or their spend would drop out of the total.
+  if (total.costUSD !== undefined || delta.costUSD !== undefined) {
+    total.costUSD = (total.costUSD ?? usageToUSD(total)) + (delta.costUSD ?? usageToUSD(delta))
+  }
   total.inputTokens += delta.inputTokens
   total.outputTokens += delta.outputTokens
-  if (delta.costUSD !== undefined) {
-    total.costUSD = (total.costUSD ?? 0) + delta.costUSD
-  }
 }
 
 function isAbortLikeError(error: unknown): boolean {
