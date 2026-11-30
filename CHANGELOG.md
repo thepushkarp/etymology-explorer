@@ -8,9 +8,13 @@ plain-text bullet under a `###` group. `Unreleased` appears only in beta builds.
 
 ## [Unreleased]
 
+### Changed
+
+- Allow model-suggested lookups for Japanese, Hindi, Urdu, and Sanskrit in production when enabled, not only in beta.
+
 ### Fixed
 
-- Stop English root extraction from running out of output tokens before it returns any roots. Root extraction and synthesis each now cap output at 10k tokens.
+- Stop English root extraction from running out of output tokens before it returns any roots. Root extraction, synthesis and the lookup fallback each now cap output at 10k tokens, and root extraction and the lookup fallback get 30 seconds instead of 15.
 - Back off from Wiktionary, Wikipedia, and Wikidata for their requested Retry-After window after a rate limit, and identify the app to them with a contact URL.
 
 ## [0.2.3] - 2026-11-29

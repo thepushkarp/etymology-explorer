@@ -57,10 +57,10 @@ if (process.env.LOOKUP_TEST_WORKER !== '1') {
       signal?: AbortSignal
     ) => {
       calls++
-      expect(request.max_output_tokens).toBe(768)
+      expect(request.max_output_tokens).toBe(10_000)
       expect(request.reasoning).toMatchObject({ effort: 'low' })
       expect(request.provider).toEqual({ require_parameters: true })
-      expect(timeout).toBe(15_000)
+      expect(timeout).toBe(30_000)
       await gate
       if (signal?.aborted) throw Object.assign(new Error('cancelled'), { usage })
       return {

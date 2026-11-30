@@ -15,6 +15,7 @@ export const CONFIG = {
   // max_output_tokens, so each needs room beyond its visible JSON.
   synthesisMaxTokens: 10_000,
   rootExtractionMaxTokens: 10_000,
+  lookupFallbackMaxTokens: 10_000,
 
   // Input validation
   maxWordLength: MAX_WORD_LENGTH,
@@ -68,7 +69,10 @@ export const CONFIG = {
   timeouts: {
     source: 5_000,
     llm: 90_000, // synthesis call — benchmark p95 is ~22s, 90s leaves retry room in maxDuration
-    rootExtraction: 15_000, // small JSON answer; no reason to inherit the synthesis timeout
+    // Small JSON answers, but low-effort reasoning can run long under a 10k cap.
+    // 30s keeps root extraction + two synthesis attempts well inside maxDuration (300s).
+    rootExtraction: 30_000,
+    lookupFallback: 30_000,
     tts: 15_000, // ElevenLabs eleven_v4 is higher-latency than turbo; route maxDuration is 60s so 15s is safe, and audio is cached ~1yr so the slower call is one-time per word
   },
 
@@ -94,8 +98,8 @@ export const CONFIG = {
 
   // Feature flags
   features: {
-    lookupFallback:
-      process.env.APP_CHANNEL === 'beta' && process.env.LOOKUP_FALLBACK_ENABLED === 'true',
+    // Opt-in on any channel, production included.
+    lookupFallback: process.env.LOOKUP_FALLBACK_ENABLED === 'true',
     publicSearchEnabled: process.env.PUBLIC_SEARCH_ENABLED !== 'false',
     pronunciationEnabled: process.env.PRONUNCIATION_ENABLED !== 'false',
     forceCacheOnly: process.env.FORCE_CACHE_ONLY === 'true',
