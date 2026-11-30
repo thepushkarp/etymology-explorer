@@ -227,7 +227,7 @@ function balancedElement(html: string, start: number) {
   return undefined
 }
 
-export function languageFragment(
+function languageFragment(
   html: string,
   sections: readonly WiktionaryTocSection[],
   languageHeading: string

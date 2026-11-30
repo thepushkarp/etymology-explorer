@@ -45,7 +45,7 @@ export const MAX_COOLDOWN_MS = 120_000
 /** How long one instance trusts its last Redis read before asking again. */
 export const LOCAL_MEMO_MS = 2_000
 /** A slow Redis must not hold a source request: past this, the cooldown fails open. */
-export const REDIS_TIMEOUT_MS = 250
+const REDIS_TIMEOUT_MS = 250
 
 /** Resolve with `fallback` if `promise` has not settled (or rejects) within `ms`. */
 function withDeadline<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {

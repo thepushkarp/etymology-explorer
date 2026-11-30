@@ -31,7 +31,7 @@ function getLimiter(name: LimiterName): Ratelimit | null {
   return limiter
 }
 
-export function getClientIp(request: NextRequest): string {
+function getClientIp(request: NextRequest): string {
   // Trust Vercel's x-forwarded-for — Vercel's edge proxy overwrites this header,
   // so it's reliable whether or not Cloudflare is in the path.
   // Do NOT trust cf-connecting-ip: it can be forged if the origin is hit directly.

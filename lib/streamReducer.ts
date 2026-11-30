@@ -41,7 +41,7 @@ export interface SourceProgress {
 }
 
 /** Top-level synthesis sections, named and ordered exactly as in the LLM schema */
-export const SECTION_KEYS = [
+const SECTION_KEYS = [
   'word',
   'stratum',
   'pronunciation',

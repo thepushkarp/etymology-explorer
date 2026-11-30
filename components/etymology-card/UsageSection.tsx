@@ -9,7 +9,7 @@ const HEIGHT = 120
 const PAD = 4
 
 /** Google Ngram values are relative frequencies; tiny ones read best per million words. */
-export function formatFrequency(count: number): string {
+function formatFrequency(count: number): string {
   if (!Number.isFinite(count) || count <= 0) return '0'
   if (count < 0.01) {
     const perMillion = count * 1_000_000
