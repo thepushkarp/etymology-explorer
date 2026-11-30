@@ -27,6 +27,7 @@ const {
   cacheNegative,
   etymologyWordTag,
   getCachedAudio,
+  getCachedEntriesBatch,
   getCachedEntry,
   getNegativeCache,
   upgradeLegacyEntry,
@@ -525,5 +526,25 @@ describe('traced corpus discovery', () => {
     expect(traced).toHaveLength(1000)
     // 1 durable SCAN + 1 legacy SCAN page; never fetches remaining 19 pages or second legacy prefix.
     expect(currentRedis.scan).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('getCachedEntriesBatch', () => {
+  test('marks confirmed absences and leaves failed reads unconfirmed', async () => {
+    const saved = entry()
+    currentRedis = fakeRedis({
+      get: mock(async (key: string) => (key === 'entry:v1:nice' ? saved : null)),
+    })
+    const batch = await getCachedEntriesBatch(['nice', 'absent'])
+    expect(batch.get('nice')?.word).toBe('nice')
+    expect(batch.has('absent')).toBe(true)
+    expect(batch.get('absent')).toBeNull()
+
+    currentRedis = fakeRedis({
+      get: mock(async () => {
+        throw new Error('redis down')
+      }),
+    })
+    expect((await getCachedEntriesBatch(['nice', 'absent'])).size).toBe(0)
   })
 })
