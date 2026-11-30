@@ -76,7 +76,10 @@ describe('createSourceHostCooldown', () => {
   test('memoizes reads briefly and coalesces concurrent ones', async () => {
     const clock = { now: 1_000_000 }
     const redis = fakeRedis(clock)
-    const cooldown = createSourceHostCooldown(() => redis, () => clock.now)
+    const cooldown = createSourceHostCooldown(
+      () => redis,
+      () => clock.now
+    )
 
     await Promise.all([1, 2, 3].map(() => cooldown.remainingMs(origin)))
     expect(redis.reads).toBe(1)
