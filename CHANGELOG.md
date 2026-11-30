@@ -8,6 +8,8 @@ plain-text bullet under a `###` group. `Unreleased` appears only in beta builds.
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-11-30
+
 ### Changed
 
 - Allow model-suggested lookups for Japanese, Hindi, Urdu, and Sanskrit in production when enabled, not only in beta.
