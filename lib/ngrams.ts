@@ -10,9 +10,7 @@ interface NgramApiEntry {
 }
 
 export type NgramLookupResult =
-  | { status: 'ok'; data: NgramResult }
-  | { status: 'not_found' }
-  | { status: 'error' }
+  { status: 'ok'; data: NgramResult } | { status: 'not_found' } | { status: 'error' }
 
 export async function fetchNgramStatus(
   word: string,

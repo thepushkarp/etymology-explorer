@@ -291,8 +291,7 @@ test('a kana redirect researches the exact lemma components and retains the quer
       mergePoint: { form: '津波', note: '' },
       postMerge: [stage('Japanese', 'つなみ')],
     }),
-    research,
-    'standard'
+    research
   )
   expect(finalized.word).toBe('つなみ')
   expect(finalized.histories[0].formOf).toEqual({ word: '津波', language: 'ja' })
