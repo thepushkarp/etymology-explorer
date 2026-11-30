@@ -613,11 +613,6 @@ export type StreamEvent = { language?: LanguageCode; activityId?: string } & (
   | { type: 'synthesis_section'; section: string; data: unknown }
   | { type: 'singleflight_wait'; waitedMs: number }
   | {
-      type: 'enrichment_done'
-      highConfidence: number
-      mediumConfidence: number
-    }
-  | {
       type: 'languages_resolved'
       languages: LanguageCode[]
       otherLanguages: string[]
