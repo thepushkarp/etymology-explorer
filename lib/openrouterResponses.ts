@@ -166,7 +166,7 @@ export function buildSynthesisRequest(input: string, model?: string): OpenRouter
   const resolvedModel = model ?? CONFIG.model
   const request = buildRequest(
     input,
-    CONFIG.llmMaxOutputTokens,
+    CONFIG.synthesisMaxTokens,
     {
       type: 'json_schema',
       name: 'etymology_result',
@@ -186,11 +186,10 @@ export function buildSynthesisRequest(input: string, model?: string): OpenRouter
 export function buildRootExtractionRequest(input: string): OpenRouterRequest {
   return buildRequest(
     input,
-    // Same ceiling as synthesis. Low-effort reasoning is billed against
-    // max_output_tokens even when its trace is excluded, so the old 100-token cap
-    // sometimes ran out before the roots JSON was written
-    // (status=incomplete, max_output_tokens).
-    CONFIG.llmMaxOutputTokens,
+    // Low-effort reasoning is billed against max_output_tokens even when its
+    // trace is excluded, so the old 100-token cap sometimes ran out before the
+    // roots JSON was written (status=incomplete, max_output_tokens).
+    CONFIG.rootExtractionMaxTokens,
     {
       type: 'json_schema',
       name: 'root_object',

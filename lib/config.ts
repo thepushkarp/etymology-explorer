@@ -11,9 +11,10 @@ export const CONFIG = {
   // OpenRouter tries these in order only when the production primary fails.
   // Explicit benchmark model overrides remain single-model runs.
   modelFallbacks: ['openai/gpt-5.4-mini', 'google/gemini-3.5-flash'] as const,
-  // One output ceiling for synthesis and root extraction. Hidden low-effort
-  // reasoning counts against it, so it must leave room beyond the visible JSON.
-  llmMaxOutputTokens: 10_000,
+  // Per-request output ceilings. Hidden low-effort reasoning counts against
+  // max_output_tokens, so each needs room beyond its visible JSON.
+  synthesisMaxTokens: 10_000,
+  rootExtractionMaxTokens: 10_000,
 
   // Input validation
   maxWordLength: MAX_WORD_LENGTH,

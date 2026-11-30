@@ -88,8 +88,8 @@ describe('openrouterResponses', () => {
     // require_parameters is synthesis-only: adding it here slow-routed the
     // small extraction call from ~1s to 15s+ in live tests.
     expect('provider' in request).toBe(false)
-    // Hidden reasoning shares max_output_tokens with the answer, so root
-    // extraction gets the same ceiling as synthesis, not a tiny one.
+    // Hidden reasoning shares max_output_tokens with the answer, so the cap
+    // must leave room well beyond the tiny roots JSON.
     expect(request.max_output_tokens).toBe(10_000)
     expect(request.text.format).toMatchObject({
       type: 'json_schema',
