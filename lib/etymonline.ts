@@ -7,8 +7,6 @@ import { getCachedSource, cacheSource } from './sourceCache'
 import { sourceFailure, sourceHttpFailure } from './sourceOutcome'
 import { SOURCE_USER_AGENT } from './sourceUserAgent'
 
-export type EtymonlineResult = SourceData
-
 const RELATION_DESC_SIGNALS =
   /\b(from|root|cognate|latin|greek|french|english|german|proto|pie|borrowed|derived)\b/i
 const STOP_WORDS = new Set(['the', 'and', 'for', 'from', 'with', 'word'])
@@ -149,14 +147,6 @@ export async function fetchEtymonlineOutcome(
   } catch (error) {
     return sourceFailure(error, signal)
   }
-}
-
-export async function fetchEtymonline(
-  word: string,
-  signal?: AbortSignal
-): Promise<EtymonlineResult | null> {
-  const outcome = await fetchEtymonlineOutcome(word, signal)
-  return outcome.status === 'found' ? outcome.data : null
 }
 
 export function extractEtymonlineRelatedEntries(html: string, excludeWord: string): string[] {

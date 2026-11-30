@@ -1,5 +1,5 @@
 import { after, NextRequest, NextResponse } from 'next/server'
-import { getWordSuggestionsWithMeta } from '@/lib/wordSuggestions'
+import { getWordSuggestions } from '@/lib/wordSuggestions'
 import { ApiResponse, WordSuggestion } from '@/lib/types'
 import { isValidWord, canonicalizeWord } from '@/lib/validation'
 import { parseLanguageCode } from '@/lib/languages'
@@ -36,7 +36,7 @@ export async function GET(request: NextRequest) {
     )
   }
 
-  const { suggestions, complete } = await getWordSuggestionsWithMeta(
+  const { suggestions, complete } = await getWordSuggestions(
     normalized,
     language,
     false,

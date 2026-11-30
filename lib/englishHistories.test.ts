@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
-import { scopeEnglishHistories } from './research'
+import { scopeHistories } from './research'
 import { finalizeResult, synthesizeFromResearch } from './llm'
-import { historyChoices, historyEntry } from './resultHistories'
+import { historyChoice, historyEntry } from './resultHistories'
 import { EtymologyResultSchema } from './schemas/etymology'
 import type { EtymologyResult, LexicalHistory, ResearchContext, SourceData } from './types'
 
@@ -31,7 +31,7 @@ function context(word: string, sections: string[]): ResearchContext {
     relatedResearch: [],
     totalSourcesFetched: 0,
   }
-  scopeEnglishHistories(research)
+  scopeHistories(research)
   return research
 }
 
@@ -231,12 +231,9 @@ describe('English source-defined histories', () => {
     const generated = result(dickContext())
     generated.partsOfSpeech = [{ pos: 'verb', definition: 'primary verb meaning' }]
     generated.histories[0].partsOfSpeech = generated.partsOfSpeech
-    expect(historyChoices(generated).map((choice) => choice.label)).toEqual([
-      'sense 1',
-      'sense 2',
-      'sense 3',
-      'sense 4',
-    ])
+    expect(
+      generated.histories.map((h) => historyChoice(h, generated.word)).map((choice) => choice.label)
+    ).toEqual(['sense 1', 'sense 2', 'sense 3', 'sense 4'])
     const history = generated.histories[1]
     history.ancestryGraph = {
       branches: [

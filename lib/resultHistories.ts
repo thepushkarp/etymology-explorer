@@ -67,10 +67,6 @@ function sourcesForHistory(result: EtymologyResult, history: LexicalHistory) {
   })
 }
 
-export function historyChoices(result: EtymologyResult): HistoryChoice[] {
-  return result.histories.map((h) => historyChoice(h, result.word))
-}
-
 /** Direct and cross-spelling histories share the same grammatical description. */
 export function historyChoice(history: LexicalHistory, word?: string): HistoryChoice {
   const spelling = history.sourceTitle ?? word

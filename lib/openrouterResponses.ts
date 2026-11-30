@@ -446,11 +446,8 @@ async function withTimeout<T>(
   })
 }
 
-export async function createOpenRouterResponse(
-  request: OpenRouterRequest,
-  timeoutMs: number = CONFIG.timeouts.llm,
-  signal?: AbortSignal
-): Promise<OpenRouterResponseLike> {
+/** One POST to the Responses API with a shared deadline for headers and body reads. */
+async function postResponses(body: object, timeoutMs: number, signal?: AbortSignal) {
   const startedAt = Date.now()
   const requestController = new AbortController()
   const composedSignal = signal
@@ -458,36 +455,70 @@ export async function createOpenRouterResponse(
     : requestController.signal
   const response = await fetchWithTimeout(
     OPENROUTER_RESPONSES_URL,
-    {
-      method: 'POST',
-      headers: buildHeaders(),
-      body: JSON.stringify(request),
-    },
+    { method: 'POST', headers: buildHeaders(), body: JSON.stringify(body) },
     timeoutMs,
     composedSignal
   )
+  const remainingMs = () => timeoutMs - (Date.now() - startedAt)
+  /** Reading within the deadline; a timeout aborts the request and cancels `cancel`'s stream. */
+  const read = <T>(promise: Promise<T>, limitMs: number, cancel: () => Promise<void> | undefined) =>
+    withTimeout(promise, limitMs, timeoutMs, signal, () => {
+      requestController.abort()
+      void cancel()?.catch(() => {})
+    })
+  const readJson = () =>
+    read(response.json() as Promise<unknown>, remainingMs(), () => response.body?.cancel())
+  return { response, remainingMs, read, readJson }
+}
+
+/**
+ * Extract the LLM usage attached to an LLM call error, if any. Errors thrown
+ * AFTER the model ran (malformed output, post-processing schema failures)
+ * carry the billed usage so callers can still record the spend; transport
+ * errors (timeouts, aborts) carry none.
+ */
+export function getLlmUsageFromError(error: unknown): LlmUsage | undefined {
+  if (!error || typeof error !== 'object' || !('usage' in error)) {
+    return undefined
+  }
+
+  const usage = (error as { usage?: unknown }).usage
+  if (!usage || typeof usage !== 'object') {
+    return undefined
+  }
+
+  const maybe = usage as { inputTokens?: unknown; outputTokens?: unknown }
+  if (typeof maybe.inputTokens !== 'number' || typeof maybe.outputTokens !== 'number') {
+    return undefined
+  }
+
+  return usage as LlmUsage
+}
+
+/** Provider-reported usage on an error payload is still billable spend. */
+function openRouterHttpError(payload: unknown, status: number): OpenRouterHttpError {
+  return Object.assign(new OpenRouterHttpError(extractErrorMessage(payload, status), status), {
+    ...(payload && typeof payload === 'object' && 'usage' in payload
+      ? { usage: extractUsage(payload as OpenRouterResponseLike) }
+      : {}),
+  })
+}
+
+export async function createOpenRouterResponse(
+  request: OpenRouterRequest,
+  timeoutMs: number = CONFIG.timeouts.llm,
+  signal?: AbortSignal
+): Promise<OpenRouterResponseLike> {
+  const { response, readJson } = await postResponses(request, timeoutMs, signal)
 
   let payload: OpenRouterResponseLike
   try {
-    const remaining = timeoutMs - (Date.now() - startedAt)
-    payload = (await withTimeout(response.json(), remaining, timeoutMs, signal, () => {
-      requestController.abort()
-      void response.body?.cancel().catch(() => {})
-    })) as OpenRouterResponseLike
+    payload = (await readJson()) as OpenRouterResponseLike
   } catch (error) {
     if (response.ok) throw error
-    throw new OpenRouterHttpError(extractErrorMessage(null, response.status), response.status)
+    throw openRouterHttpError(null, response.status)
   }
-  if (!response.ok) {
-    throw Object.assign(
-      new OpenRouterHttpError(extractErrorMessage(payload, response.status), response.status),
-      {
-        ...(payload && typeof payload === 'object' && 'usage' in payload
-          ? { usage: extractUsage(payload as OpenRouterResponseLike) }
-          : {}),
-      }
-    )
-  }
+  if (!response.ok) throw openRouterHttpError(payload, response.status)
 
   if (payload.error?.message) {
     throw Object.assign(new Error(payload.error.message), { usage: extractUsage(payload) })
@@ -515,41 +546,15 @@ export async function streamOpenRouterResponse(
   timeoutMs: number = CONFIG.timeouts.llm,
   signal?: AbortSignal
 ): Promise<OpenRouterResponseLike> {
-  const startedAt = Date.now()
-  const requestController = new AbortController()
-  const composedSignal = signal
-    ? AbortSignal.any([requestController.signal, signal])
-    : requestController.signal
-  const response = await fetchWithTimeout(
-    OPENROUTER_RESPONSES_URL,
-    {
-      method: 'POST',
-      headers: buildHeaders(),
-      body: JSON.stringify({ ...request, stream: true }),
-    },
+  const { response, remainingMs, read, readJson } = await postResponses(
+    { ...request, stream: true },
     timeoutMs,
-    composedSignal
+    signal
   )
 
   if (!response.ok) {
-    let payload: unknown = null
-    try {
-      const remaining = timeoutMs - (Date.now() - startedAt)
-      payload = await withTimeout(response.json(), remaining, timeoutMs, signal, () => {
-        requestController.abort()
-        void response.body?.cancel().catch(() => {})
-      })
-    } catch {
-      payload = null
-    }
-    throw Object.assign(
-      new OpenRouterHttpError(extractErrorMessage(payload, response.status), response.status),
-      {
-        ...(payload && typeof payload === 'object' && 'usage' in payload
-          ? { usage: extractUsage(payload as OpenRouterResponseLike) }
-          : {}),
-      }
-    )
+    const payload = await readJson().catch(() => null)
+    throw openRouterHttpError(payload, response.status)
   }
 
   if (!response.body) {
@@ -564,16 +569,8 @@ export async function streamOpenRouterResponse(
   const idleLimitMs = Math.min(timeoutMs, 60_000)
 
   while (true) {
-    const remaining = timeoutMs - (Date.now() - startedAt)
-    const { done, value } = await withTimeout(
-      reader.read(),
-      Math.min(remaining, idleLimitMs),
-      timeoutMs,
-      signal,
-      () => {
-        requestController.abort()
-        void reader.cancel().catch(() => {})
-      }
+    const { done, value } = await read(reader.read(), Math.min(remainingMs(), idleLimitMs), () =>
+      reader.cancel()
     )
     buffer += decoder.decode(value, { stream: !done })
 

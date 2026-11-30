@@ -35,7 +35,7 @@ function isSuggestionList(value: unknown): value is WordSuggestion[] {
 }
 
 /** Broader spelling searches produce choices only; they never supply lexical evidence. */
-export async function getWordSuggestionsWithMeta(
+export async function getWordSuggestions(
   query: string,
   language?: LanguageCode,
   alternativesOnly = false,
@@ -155,21 +155,4 @@ export async function getWordSuggestionsWithMeta(
     else await persist()
   }
   return { suggestions, complete }
-}
-
-export async function getWordSuggestions(
-  query: string,
-  language?: LanguageCode,
-  alternativesOnly = false,
-  signal?: AbortSignal,
-  client: SuggestionCacheRedis | null = getRedis()
-): Promise<WordSuggestion[]> {
-  const { suggestions } = await getWordSuggestionsWithMeta(
-    query,
-    language,
-    alternativesOnly,
-    signal,
-    client
-  )
-  return suggestions
 }

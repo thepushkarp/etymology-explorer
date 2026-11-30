@@ -477,34 +477,6 @@ export function parseDictionaryText(
 }
 
 /**
- * Convenience wrapper: parse both Etymonline and Wiktionary texts.
- * Returns only chains that have at least one parsed link.
- */
-export function parseSourceTexts(
-  word: string,
-  etymonlineText: string | null | undefined,
-  wiktionaryText: string | null | undefined
-): ParsedEtymChain[] {
-  const chains: ParsedEtymChain[] = []
-
-  if (etymonlineText) {
-    const chain = parseEtymonlineText(etymonlineText, word)
-    if (chain.links.length > 0) {
-      chains.push(chain)
-    }
-  }
-
-  if (wiktionaryText) {
-    const chain = parseWiktionaryText(wiktionaryText, word)
-    if (chain.links.length > 0) {
-      chains.push(chain)
-    }
-  }
-
-  return chains
-}
-
-/**
  * Escape XML special characters in interpolated values to prevent injection
  * in the formatted chain output sent to the LLM prompt.
  */

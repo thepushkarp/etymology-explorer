@@ -434,7 +434,6 @@ describe('terminal events', () => {
       ...events(
         { type: 'roots_identified', roots: ['fides'] },
         { type: 'synthesis_started' },
-        { type: 'enrichment_done', highConfidence: 3, mediumConfidence: 1 },
         { type: 'result', data: RESULT }
       ),
     ])

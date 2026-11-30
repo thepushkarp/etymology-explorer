@@ -3,7 +3,7 @@ import jmdictManifest from '../data/jmdict/manifest.json'
 import fixtures from './__fixtures__/japanese/wiktionary.json'
 import sayounara from './__fixtures__/japanese/sayounara.json'
 import { extractWiktionaryEntryGroups, extractWiktionaryVariants } from './wiktionaryEntryGroups'
-import { ancestorCandidates, expandLexemes, scopeEnglishHistories } from './research'
+import { ancestorCandidates, expandLexemes, scopeHistories } from './research'
 import { createLexemeResearchSession } from './lexemeResearch'
 import { SourceFetchBudget } from './sourceFetchBudget'
 import { finalizeResult } from './llm'
@@ -53,7 +53,7 @@ function context(name: keyof typeof fixtures, language: LanguageCode = 'ja'): Re
     relatedResearch: [],
     totalSourcesFetched: 0,
   }
-  scopeEnglishHistories(result)
+  scopeHistories(result)
   return result
 }
 
@@ -105,7 +105,7 @@ test('a source-attested shortening merges at the longer expression before the qu
       relatedResearch: [],
       totalSourcesFetched: 0,
     }
-    scopeEnglishHistories(research)
+    scopeHistories(research)
     const graph: AncestryGraph = {
       branches: ['左様', 'ならば'].map((form) => ({
         root: form,
@@ -317,7 +317,7 @@ test('the disputed salaryman source retains its phrase account without adopting 
   const clock = spyOn(Date, 'now').mockReturnValue(Date.parse(jmdictManifest.date))
   const supplemental = await fetchJmdict('サラリーマン').finally(() => clock.mockRestore())
   research.mainWord.sources!.push(...supplemental)
-  scopeEnglishHistories(research)
+  scopeHistories(research)
   const value = result(research, {
     branches: [{ root: 'salaried man', stages: [stage('English', 'salaried man')] }],
   })
@@ -329,7 +329,7 @@ test('the disputed salaryman source retains its phrase account without adopting 
     finalized.ancestryGraph.branches[0].stages[0].evidence?.map((evidence) => evidence.source)
   ).toEqual(['wiktionaryEnglish'])
   const lexical = { ...research, mainWord: { ...research.mainWord, sources: supplemental } }
-  scopeEnglishHistories(lexical)
+  scopeHistories(lexical)
   expect(lexical.entryContexts).toHaveLength(supplemental[0].data.entryGroups!.length)
   expect(new Set(lexical.entryContexts!.map((entry) => entry.evidenceScopeId)).size).toBe(
     lexical.entryContexts!.length

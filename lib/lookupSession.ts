@@ -12,7 +12,7 @@ type Snapshot = {
   preview?: LookupPreview
 }
 // One explicit batch per browser tab. Route subscribers come and go independently of the work.
-export function createLookupSession() {
+function createLookupSession() {
   let state: Snapshot | undefined
   let controller: AbortController | undefined
   const listeners = new Set<() => void>()

@@ -11,8 +11,8 @@ import {
   formHistoryHasLemmaAccount,
   formLemmaCandidates,
 } from '@/lib/research'
-import { extractEtymonlineRelatedEntries, fetchEtymonline } from '@/lib/etymonline'
-import { parseSourceTexts, parseWiktionaryText } from '@/lib/etymologyParser'
+import { extractEtymonlineRelatedEntries, fetchEtymonlineOutcome } from '@/lib/etymonline'
+import { parseEtymonlineText, parseWiktionaryText } from '@/lib/etymologyParser'
 import { CONFIG } from '@/lib/config'
 import { SourceFetchBudget } from '@/lib/sourceFetchBudget'
 import { createLexemeResearchSession } from '@/lib/lexemeResearch'
@@ -108,7 +108,10 @@ describe('extractRootsCpu', () => {
       'late 13c., "foolish, ignorant," from Old French nice "careless," ' +
       'from Latin nescius "ignorant, unaware"'
 
-    const chains = parseSourceTexts('nice', etymonline, wiktionary)
+    const chains = [
+      parseEtymonlineText(etymonline, 'nice'),
+      parseWiktionaryText(wiktionary, 'nice'),
+    ]
     expect(extractRootsCpu('nice', etymonline, wiktionary, chains)).toEqual([])
   })
 
@@ -116,7 +119,7 @@ describe('extractRootsCpu', () => {
     const etymonline =
       '1580s, from Latin incredibilis "not to be believed," from in- "not" ' +
       'and from PIE root *kerd- "heart"'
-    const chains = parseSourceTexts('incredible', etymonline, null)
+    const chains = [parseEtymonlineText(etymonline, 'incredible')]
     // The chain contains Latin "incredibilis", Latin-adjacent "in-", and PIE "*kerd-".
     // Only the hyphen-marked affix is a CPU root candidate; *kerd- is reconstructed.
     const roots = extractRootsCpu('incredible', etymonline, null, chains)
@@ -273,7 +276,7 @@ describe('research breadth', () => {
     ])
   })
 
-  test('fetchEtymonline preserves long cleaned entries for prompt-time clipping', async () => {
+  test('fetchEtymonlineOutcome preserves long cleaned entries for prompt-time clipping', async () => {
     const tailEvidence = 'tail evidence from Proto-Testic *werd- "speak"'
     const longEntry = `1590s, from Latin initium. ${'middle '.repeat(400)} ${tailEvidence}`
 
@@ -290,10 +293,11 @@ describe('research breadth', () => {
       )
     }) as typeof fetch
 
-    const result = await fetchEtymonline('longword')
+    const result = await fetchEtymonlineOutcome('longword')
+    if (result.status !== 'found') throw new Error(`Unexpected ${result.status}`)
 
-    expect(result?.text.length).toBeGreaterThan(2000)
-    expect(result?.text).toContain(tailEvidence)
+    expect(result.data.text.length).toBeGreaterThan(2000)
+    expect(result.data.text).toContain(tailEvidence)
   })
 
   test('extractRelatedTerms combines derivational formulas with seeded source hints', () => {

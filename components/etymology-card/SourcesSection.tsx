@@ -2,7 +2,7 @@ import type { LanguageCode } from '@/lib/languages'
 import { sourceLabel } from '@/lib/sourceLabels'
 import type { SourceReference } from '@/lib/types'
 import { Section } from './Section'
-import { SourceIcon } from '@/components/SourceIcon'
+import { MerriamWebsterLogo, SourceIcon } from '@/components/SourceIcon'
 
 function groupByOrigin(sources: SourceReference[]) {
   const groups = new Map<string, SourceReference[]>()
@@ -51,26 +51,7 @@ export function SourcesSection({ sources }: { sources: SourceReference[] }) {
       </ul>
       {merriamWebster && (
         <div className="mt-5 flex items-center gap-3 text-sm text-muted">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src="/source-icons/merriam-webster-light.png"
-            alt="Merriam-Webster logo"
-            width={50}
-            height={50}
-            loading="lazy"
-            decoding="async"
-            className="size-[50px] shrink-0 object-contain dark:hidden"
-          />
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src="/source-icons/merriam-webster-dark.png"
-            alt="Merriam-Webster logo"
-            width={50}
-            height={50}
-            loading="lazy"
-            decoding="async"
-            className="hidden size-[50px] shrink-0 object-contain dark:block"
-          />
+          <MerriamWebsterLogo />
           <p>
             Etymologies, first-known-use dates, and definitions include material from{' '}
             <a

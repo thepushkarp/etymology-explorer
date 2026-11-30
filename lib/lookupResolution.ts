@@ -34,7 +34,7 @@ export function japaneseReadings(input: string): string[] {
   ]
 }
 
-export async function lookupSource(
+async function lookupSource(
   word: string,
   language: LanguageCode,
   session: LexemeResearchSession

@@ -443,8 +443,14 @@ export function entryIsStale(entry: WordEntry): boolean {
   )
 }
 
-export async function getCachedEntriesBatch(words: string[]): Promise<Map<string, WordEntry>> {
-  const result = new Map<string, WordEntry>()
+/**
+ * Durable entries for many words in one read. A word maps to null only when the read
+ * succeeded and its key is absent; words missing from the map were not confirmed either way.
+ */
+export async function getCachedEntriesBatch(
+  words: string[]
+): Promise<Map<string, WordEntry | null>> {
+  const result = new Map<string, WordEntry | null>()
   const redis = getRedis()
   if (!redis || !words.length) return result
   const normalized = [...new Set(words.map(canonicalizeWord))]
@@ -455,8 +461,11 @@ export async function getCachedEntriesBatch(words: string[]): Promise<Map<string
         ? await redis.mget<unknown[]>(...keys)
         : await Promise.all(keys.map((key) => redis.get(key)))
     rawValues.forEach((raw, index) => {
-      if (!raw) return
       const word = normalized[index]
+      if (!raw) {
+        result.set(word, null)
+        return
+      }
       const parsed = WordEntrySchema.safeParse(raw)
       if (!parsed.success || parsed.data.word !== word) return
       const entry = parsed.data as WordEntry

@@ -41,7 +41,7 @@ export interface SourceProgress {
 }
 
 /** Top-level synthesis sections, named and ordered exactly as in the LLM schema */
-export const SECTION_KEYS = [
+const SECTION_KEYS = [
   'word',
   'stratum',
   'pronunciation',
@@ -350,7 +350,6 @@ function applyStreamEvent(state: StreamState, event: StreamEvent): StreamState {
 
     case 'parsing_complete':
     case 'roots_identified':
-    case 'enrichment_done':
     case 'root_research':
       // Progress detail the UI doesn't surface — skip the re-render entirely.
       return state

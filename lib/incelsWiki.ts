@@ -130,12 +130,3 @@ export async function fetchIncelsWikiOutcome(
     return sourceFailure(error, signal)
   }
 }
-
-/** Supplemental community context does not independently establish ancestry. */
-export async function fetchIncelsWiki(
-  word: string,
-  signal?: AbortSignal
-): Promise<SourceData | null> {
-  const result = await fetchIncelsWikiOutcome(word, signal)
-  return result.status === 'found' ? result.data : null
-}

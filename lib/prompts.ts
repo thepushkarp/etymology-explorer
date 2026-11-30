@@ -91,7 +91,7 @@ export function buildUserPrompt(
 /**
  * Quirky error messages for invalid inputs
  */
-export const QUIRKY_MESSAGES = {
+const QUIRKY_MESSAGES = {
   nonsense: [
     "That's not a word — though it does have a certain Proto-Keyboard charm.",
     "Hmm, that sequence of letters hasn't made it into any dictionary... yet.",

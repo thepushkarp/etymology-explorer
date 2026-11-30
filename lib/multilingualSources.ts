@@ -15,7 +15,7 @@ import {
 
 type NonEnglishLanguage = Exclude<LanguageCode, 'en'>
 
-export async function fetchWiktionaryEdition(
+async function fetchWiktionaryEdition(
   word: string,
   language: LanguageCode,
   edition: string,

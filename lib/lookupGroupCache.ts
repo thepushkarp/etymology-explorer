@@ -9,7 +9,8 @@ export async function getLookupGroup(word: string, entry?: WordEntry) {
   if (!isKanaWord(word) && !/^[\p{Script=Latin}\p{Mark}' -]+$/u.test(word)) return undefined
   const aliases = new Map<string, string>()
   const reads = new Map<string, Promise<WordEntry | undefined>>()
-  const prefetched = new Map<string, WordEntry>()
+  // Durable entries already read; null marks a key the batch read confirmed absent.
+  const prefetched = new Map<string, WordEntry | null>()
   if (entry) prefetched.set(canonicalizeWord(entry.word), entry)
 
   const read = (target: string, japanese = false) => {
@@ -21,8 +22,8 @@ export async function getLookupGroup(word: string, entry?: WordEntry) {
           const canonical = canonicalizeWord(target)
           const known = prefetched.get(canonical)
           const [saved, alias] = await Promise.all([
-            known
-              ? Promise.resolve({ entry: known })
+            prefetched.has(canonical)
+              ? Promise.resolve(known ? { entry: known } : null)
               : getCachedEntry(target, { durableOnly: true }),
             japanese ? getCachedSpellingEntry(target, 'ja') : null,
           ])

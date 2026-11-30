@@ -52,3 +52,31 @@ export function SourceIcon({ source }: { source: string }) {
     </svg>
   )
 }
+
+/** The publisher's light and dark marks, swapped with the theme. */
+export function MerriamWebsterLogo() {
+  return (
+    <>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src="/source-icons/merriam-webster-light.png"
+        alt="Merriam-Webster logo"
+        width={50}
+        height={50}
+        loading="lazy"
+        decoding="async"
+        className="size-[50px] shrink-0 object-contain dark:hidden"
+      />
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src="/source-icons/merriam-webster-dark.png"
+        alt="Merriam-Webster logo"
+        width={50}
+        height={50}
+        loading="lazy"
+        decoding="async"
+        className="hidden size-[50px] shrink-0 object-contain dark:block"
+      />
+    </>
+  )
+}

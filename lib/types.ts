@@ -496,14 +496,6 @@ export interface ResearchEntryContext {
 }
 
 /**
- * Raw data fetched from external sources before LLM synthesis
- */
-export interface RawSourceData {
-  etymonline?: SourceData | null
-  wiktionary?: SourceData | null
-}
-
-/**
  * Research data for a single root
  */
 export interface RootResearchData {
@@ -620,11 +612,6 @@ export type StreamEvent = { language?: LanguageCode; activityId?: string } & (
    */
   | { type: 'synthesis_section'; section: string; data: unknown }
   | { type: 'singleflight_wait'; waitedMs: number }
-  | {
-      type: 'enrichment_done'
-      highConfidence: number
-      mediumConfidence: number
-    }
   | {
       type: 'languages_resolved'
       languages: LanguageCode[]

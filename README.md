@@ -312,7 +312,7 @@ disabled until it completes the same etymology-quality and latency bakeoff.
 │ Response Paths                                                               │
 │ stream=true   → SSE events: source_* → parsing_complete → synthesis_started │
 │                    → synthesis_section (per top-level field, render order)  │
-│                    → enrichment_done → result / error                        │
+│                    → result / error                                          │
 │ default       → JSON response with final EtymologyResult                     │
 └──────────────────────────────────────────────────────────────────────────────┘
 ```

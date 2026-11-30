@@ -78,16 +78,3 @@ export async function fetchNgramStatus(
     return { status: 'error' }
   }
 }
-
-export async function fetchNgram(
-  word: string,
-  options: {
-    yearStart?: number
-    yearEnd?: number
-    corpus?: string
-    smoothing?: number
-  } = {}
-): Promise<NgramResult | null> {
-  const result = await fetchNgramStatus(word, options)
-  return result.status === 'ok' ? result.data : null
-}

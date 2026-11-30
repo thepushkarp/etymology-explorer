@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { synthesizeFromResearch, getLlmUsageFromError } from './llm'
-import { scopeEnglishHistories } from './research'
+import { synthesizeFromResearch } from './llm'
+import { getLlmUsageFromError } from './openrouterResponses'
+import { scopeHistories } from './research'
 import { etymologyResult } from './testSupport/etymologyResult'
 import type { EtymologyResult, ResearchContext } from './types'
 
@@ -28,7 +29,7 @@ function context(word = 'côte'): ResearchContext {
     relatedResearch: [],
     totalSourcesFetched: 1,
   }
-  scopeEnglishHistories(research)
+  scopeHistories(research)
   return research
 }
 function output(word: string): EtymologyResult {

@@ -1,7 +1,7 @@
 import { afterEach, expect, spyOn, test } from 'bun:test'
-import { conductAgenticResearch, scopeEnglishHistories } from './research'
+import { conductAgenticResearch, scopeHistories } from './research'
 import { finalizeResult } from './llm'
-import { historyChoices, historyEntry } from './resultHistories'
+import { historyChoice, historyEntry } from './resultHistories'
 import { etymologyResult } from './testSupport/etymologyResult'
 import type { ResearchContext } from './types'
 import { resolveEntryLanguages } from './entryLanguages'
@@ -362,10 +362,9 @@ test('Macarena preserves the RAE adjective and the capitalized Spanish name thro
     etymologyResult({ word: 'macarena', definition: 'Meaning' }, context),
     context
   )
-  expect(historyChoices(result).map((item) => item.label)).toEqual([
-    'Meaning',
-    'Macarena — Meaning',
-  ])
+  expect(
+    result.histories.map((h) => historyChoice(h, result.word)).map((item) => item.label)
+  ).toEqual(['Meaning', 'Macarena — Meaning'])
   expect(
     result.histories.map((h) => historyEntry(result, h.id).sources.map((s) => s.name))
   ).toEqual([['dle'], ['wiktionaryNative']])
@@ -400,7 +399,7 @@ test('English case homographs keep their original history IDs and deduplicate a 
       identifiedRoots: [],
       totalSourcesFetched: 0,
     }
-    scopeEnglishHistories(context)
+    scopeHistories(context)
     return context.entryContexts!
   }
   const separate = await histories()
