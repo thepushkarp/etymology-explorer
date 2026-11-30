@@ -18,8 +18,21 @@ import { getRedis } from './redis'
 /** The two Redis calls the cooldown needs; satisfied by the shared Upstash client. */
 export interface SourceHostCooldownRedis {
   pttl(key: string): Promise<number>
-  set(key: string, value: string, options: { px: number }): Promise<unknown>
+  eval(script: string, keys: string[], args: (string | number)[]): Promise<unknown>
 }
+
+/**
+ * Set the cooldown only when it would end later than the active one, so a
+ * short Retry-After from a concurrent 429 never cuts a longer window short.
+ */
+const EXTEND_COOLDOWN = `
+local current = redis.call('PTTL', KEYS[1])
+local ms = tonumber(ARGV[1])
+if current < ms then
+  redis.call('SET', KEYS[1], '1', 'PX', ms)
+end
+return 1
+`
 
 const KEY_PREFIX = 'src-cooldown:v1:'
 
@@ -31,6 +44,25 @@ export const MIN_COOLDOWN_MS = 1_000
 export const MAX_COOLDOWN_MS = 120_000
 /** How long one instance trusts its last Redis read before asking again. */
 export const LOCAL_MEMO_MS = 2_000
+/** A slow Redis must not hold a source request: past this, the cooldown fails open. */
+export const REDIS_TIMEOUT_MS = 250
+
+/** Resolve with `fallback` if `promise` has not settled (or rejects) within `ms`. */
+function withDeadline<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    const timer = setTimeout(() => resolve(fallback), ms)
+    promise.then(
+      (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      () => {
+        clearTimeout(timer)
+        resolve(fallback)
+      }
+    )
+  })
+}
 
 /**
  * Parse a Retry-After header (delta-seconds or HTTP-date) into milliseconds,
@@ -64,7 +96,8 @@ export type SourceHostCooldown = {
 
 export function createSourceHostCooldown(
   client: () => SourceHostCooldownRedis | null,
-  now: () => number = Date.now
+  now: () => number = Date.now,
+  redisTimeoutMs: number = REDIS_TIMEOUT_MS
 ): SourceHostCooldown {
   const memo = new Map<string, MemoEntry>()
   const pending = new Map<string, Promise<number>>()
@@ -72,13 +105,14 @@ export function createSourceHostCooldown(
   const readRemote = async (origin: string): Promise<number> => {
     const redis = client()
     if (!redis) return 0
+    let ttl: number
     try {
       // pttl: -2 = no key, -1 = key without expiry (never written by us).
-      const ttl = await redis.pttl(KEY_PREFIX + origin)
-      return typeof ttl === 'number' && ttl > 0 ? Math.min(ttl, MAX_COOLDOWN_MS) : 0
+      ttl = await withDeadline(redis.pttl(KEY_PREFIX + origin), redisTimeoutMs, -2)
     } catch {
       return 0
     }
+    return typeof ttl === 'number' && ttl > 0 ? Math.min(ttl, MAX_COOLDOWN_MS) : 0
   }
 
   return {
@@ -110,12 +144,18 @@ export function createSourceHostCooldown(
       if (!redis) return
       const at = now()
       const ms = retryAfterToMs(retryAfter, at)
+      let written: boolean
       try {
-        await redis.set(KEY_PREFIX + origin, '1', { px: ms })
+        written = await withDeadline(
+          redis.eval(EXTEND_COOLDOWN, [KEY_PREFIX + origin], [ms]).then(() => true),
+          redisTimeoutMs,
+          false
+        )
       } catch {
-        // Fail open: with no shared record, nothing is blocked.
-        return
+        written = false
       }
+      // Fail open: with no shared record, nothing is blocked.
+      if (!written) return
       const existing = memo.get(origin)
       // Never shorten a longer window this instance already knows about.
       if (!existing || existing.untilMs < at + ms) {

@@ -13,22 +13,24 @@ const origin = 'https://www.wikidata.org'
 /** In-memory stand-in for the two Upstash calls the cooldown uses. */
 function fakeRedis(clock: { now: number }) {
   const expiries = new Map<string, number>()
-  const values = new Map<string, string>()
   let reads = 0
+  const pttl = (key: string) => {
+    const until = expiries.get(key)
+    return until === undefined || until <= clock.now ? -2 : until - clock.now
+  }
   return {
     get reads() {
       return reads
     },
     async pttl(key: string) {
       reads++
-      const until = expiries.get(key)
-      if (until === undefined || until <= clock.now) return -2
-      return until - clock.now
+      return pttl(key)
     },
-    async set(key: string, value: string, options: { px: number }) {
-      values.set(key, value)
-      expiries.set(key, clock.now + options.px)
-      return 'OK'
+    // Mirrors the extend-only script: set PX only when it ends later.
+    async eval(_script: string, keys: string[], args: (string | number)[]) {
+      const ms = Number(args[0])
+      if (pttl(keys[0]) < ms) expiries.set(keys[0], clock.now + ms)
+      return 1
     },
   }
 }
@@ -73,6 +75,26 @@ describe('createSourceHostCooldown', () => {
     expect(await second.remainingMs(origin)).toBe(0)
   })
 
+  test('a shorter Retry-After never cuts a longer shared window short', async () => {
+    const clock = { now: 1_000_000 }
+    const redis = fakeRedis(clock)
+    const now = () => clock.now
+    await createSourceHostCooldown(() => redis, now).record(origin, '120')
+    await createSourceHostCooldown(() => redis, now).record(origin, '1')
+    clock.now += 5_000
+    expect(await createSourceHostCooldown(() => redis, now).remainingMs(origin)).toBe(115_000)
+  })
+
+  test('fails open when Redis stalls past its deadline', async () => {
+    const stalled = {
+      pttl: () => new Promise<number>(() => {}),
+      eval: () => new Promise<unknown>(() => {}),
+    }
+    const cooldown = createSourceHostCooldown(() => stalled, Date.now, 10)
+    await cooldown.record(origin, '60')
+    expect(await cooldown.remainingMs(origin)).toBe(0)
+  })
+
   test('memoizes reads briefly and coalesces concurrent ones', async () => {
     const clock = { now: 1_000_000 }
     const redis = fakeRedis(clock)
@@ -96,7 +118,7 @@ describe('createSourceHostCooldown', () => {
       async pttl(): Promise<number> {
         throw new Error('offline')
       },
-      async set(): Promise<'OK'> {
+      async eval(): Promise<unknown> {
         throw new Error('offline')
       },
     }
