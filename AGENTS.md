@@ -300,7 +300,7 @@ never canonical identities, alias proofs, or durable entry offers; only explicit
 start their lookup. Truncation always prevents automatic selection.
 The optional `lib/lookupFallback.ts` proposal call requires `LOOKUP_FALLBACK_ENABLED=true` on any
 channel, with one 30-second, 10k-token call, existing spend accounting,
-and a normalized input/language lock released before the canonical word lock. Model-only romanization discoveries remain selectable suggestions even when their reading is verified; a model cannot prove uniqueness. Busy proposal locks return retryable 429 responses, and unavailable proposal storage returns 503, with Retry-After guidance. No lookup proposals run from autocomplete or cache-only pages.
+and a normalized input/language lock released before the canonical word lock. Model-only romanization discoveries remain selectable suggestions even when their reading is verified; a model cannot prove uniqueness. Busy proposal locks return retryable 429 responses, and unavailable proposal storage returns 503, with Retry-After guidance. No lookup proposals run from autocomplete or cache-only pages. While enabled, each proposal request logs one `[Lookup] Proposal` JSON line (skipped, cached, or model with latency and output tokens), and each fallback attempt logs one `[Lookup] Fallback` line sorting proposals into verified, rejected by the relationship checks, and unconfirmed (no entry or fetch failure).
 
 ONCOJ is an Old Japanese historical provider backed by pinned lexical annotation XML. Rebuild
 `data/oncoj-index.json` with `python3 scripts/build-oncoj-index.py`. Retain complete matched
