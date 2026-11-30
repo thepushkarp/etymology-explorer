@@ -103,16 +103,22 @@ jobs:
           ENTRIES: ${{ needs.build.outputs.entries }}
         run: |
           branch="chore/refresh-jmdict-$DATE"
-          if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
-            echo "Branch $branch already exists; nothing to do."
+          if [ "$(gh pr list --head "$branch" --state all --json number --jq length)" != "0" ]; then
+            echo "A pull request for $branch already exists; nothing to do."
             exit 0
           fi
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git switch -c "$branch"
-          git add data/jmdict
-          git commit -m "chore: refresh JMdict snapshot to $DATE"
-          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$branch"
+          # A branch without a PR means an earlier run pushed but could not open
+          # the PR (for example before Actions was allowed to); open it now.
+          if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
+            echo "Branch $branch exists without a pull request; opening one."
+          else
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git switch -c "$branch"
+            git add data/jmdict
+            git commit -m "chore: refresh JMdict snapshot to $DATE"
+            git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$branch"
+          fi
           gh pr create --base main --head "$branch" \
             --title "chore: refresh JMdict snapshot to $DATE" \
             --body "Before: the bundled JMdict snapshot is older and stops being used 31 days after its creation date.
