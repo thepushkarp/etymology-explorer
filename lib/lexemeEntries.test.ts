@@ -352,3 +352,69 @@ describe('English form-of identity', () => {
     expect(contexts[0].formOf).toBeUndefined()
   })
 })
+
+describe('form-only pages in native editions', () => {
+  // Mirrors pt.wiktionary's cantaram page: one language heading, one "Forma verbal"
+  // section, no etymology heading, and Wikidata naming the query as a form of cantar.
+  const definition =
+    'Forma verbal\ncan.ta.ram\nterceira pessoa do plural do pretérito perfeito do modo indicativo do verbo cantar\nterceira pessoa do plural do pretérito mais-que-perfeito do modo indicativo do verbo cantar'
+  const source = (extraSections: { heading: string; text: string }[] = []): SourceData => {
+    const sections = [{ heading: 'Forma verbal', text: definition }, ...extraSections].map(
+      (section, index) => ({
+        index: String(index + 2),
+        number: `1.${index + 1}`,
+        heading: section.heading,
+        anchor: section.heading.replace(/ /g, '_'),
+        level: 2,
+        path: [section.heading],
+        text: section.text,
+      })
+    )
+    const text = ['Português', ...sections.map((section) => section.text)].join('\n')
+    return {
+      url: 'https://pt.wiktionary.org/wiki/cantaram',
+      text,
+      entryGroups: [
+        {
+          index: '1',
+          number: '1',
+          heading: 'Português',
+          anchor: 'Português',
+          level: 1,
+          text,
+          sections,
+        },
+      ],
+    }
+  }
+  const identity: SourceData = {
+    url: 'https://www.wikidata.org/wiki/L1',
+    text: JSON.stringify({
+      entities: {
+        L1: {
+          lemmas: { pt: { language: 'pt', value: 'cantar' } },
+          forms: [{ representations: { pt: { language: 'pt', value: 'cantaram' } } }],
+        },
+      },
+    }),
+  }
+
+  test('the language heading left after the form section is not a history of its own', () => {
+    const contexts = deriveEntryContexts('cantaram', 'pt', 'wiktionaryNative', source(), identity)
+    expect(contexts).toHaveLength(1)
+    expect(contexts[0].entryKind).toBe('form')
+    expect(contexts[0].formOf).toEqual({ word: 'cantar', language: 'pt' })
+  })
+
+  test('a section left beside the form section still keeps its own history', () => {
+    const contexts = deriveEntryContexts(
+      'cantaram',
+      'pt',
+      'wiktionaryNative',
+      source([{ heading: 'Substantivo', text: 'Substantivo\nindependent sense' }]),
+      identity
+    )
+    expect(contexts.map((context) => context.entryKind)).toEqual(['unresolved', 'form'])
+    expect(contexts[0].text).toContain('independent sense')
+  })
+})

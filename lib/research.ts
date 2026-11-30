@@ -79,6 +79,24 @@ export function hasCredibleMainSource(context: ResearchContext): boolean {
   })
 }
 
+/** A form history whose lemma's etymology was bound to it has a sourced origin account. */
+export function formHistoryHasLemmaAccount(context: ResearchContext): boolean {
+  return Boolean(
+    context.entryContexts?.some(
+      (entry) =>
+        entry.entryKind === 'form' &&
+        entry.formOf &&
+        context.parsedChains?.some(
+          (chain) =>
+            chain.historyId === entry.id &&
+            chain.evidenceScopeId?.startsWith(
+              `scope:continuation:${researchLexemeKey(entry.formOf!)}:`
+            )
+        )
+    )
+  )
+}
+
 function completeResearch(context: ResearchContext, budget: SourceFetchBudget): ResearchContext {
   if (budget.rateLimited && !hasCredibleMainSource(context)) {
     throw new Error('429: research sources are rate limited')
@@ -87,7 +105,8 @@ function completeResearch(context: ResearchContext, budget: SourceFetchBudget): 
   const records = mainSourceRecords(context.mainWord)
   const hasAccount =
     hasEtymologicalText(records) ||
-    Boolean(context.entryContexts?.some((entry) => entry.originReference))
+    Boolean(context.entryContexts?.some((entry) => entry.originReference)) ||
+    formHistoryHasLemmaAccount(context)
   const mainKey = researchLexemeKey({
     word: context.mainWord.word,
     language: context.language ?? 'en',
@@ -452,7 +471,7 @@ export function phraseComponents(word: string, language: LanguageCode): string[]
     .slice(0, CONFIG.maxRootsToExplore)
 }
 
-interface ExpansionCandidate {
+export interface ExpansionCandidate {
   lexeme: LexemeRef
   relationship: NonNullable<RootResearchData['relationship']>
   parentWord?: string
@@ -523,6 +542,41 @@ export function ancestorCandidates(context: ResearchContext): ExpansionCandidate
     }
   }
   return [...selected.values()].flat()
+}
+
+/**
+ * A form history's origin is its lemma's, so each form-of target is researched as that
+ * history's own continuation. A redirect to the same lemma already researches it.
+ */
+export function formLemmaCandidates(
+  context: ResearchContext,
+  variants: ExpansionCandidate[] = []
+): ExpansionCandidate[] {
+  const query = researchLexemeKey({
+    word: context.mainWord.word,
+    language: context.language ?? 'en',
+  })
+  const candidates = new Map<string, ExpansionCandidate>()
+  for (const entry of context.entryContexts ?? []) {
+    if (entry.entryKind !== 'form' || !entry.formOf) continue
+    const key = researchLexemeKey(entry.formOf)
+    if (
+      key === query ||
+      variants.some(
+        (variant) =>
+          researchLexemeKey(variant.lexeme) === key && variant.parentHistoryId === entry.id
+      )
+    )
+      continue
+    candidates.set(`${entry.id}\u001f${key}`, {
+      lexeme: entry.formOf,
+      relationship: 'form',
+      parentWord: context.mainWord.word,
+      parentHistoryId: entry.id,
+      sourceUrl: entry.sourceUrl,
+    })
+  }
+  return [...candidates.values()].slice(0, CONFIG.maxRootsToExplore)
 }
 
 /** A source-attested target does not identify one of several homonymous histories. */
@@ -744,15 +798,19 @@ export async function expandLexemes(
     }
     return discovered
   }
-  const initial: ExpansionCandidate[] = [
-    ...ancestors,
-    ...variants.slice(0, CONFIG.maxRootsToExplore).map((variant) => ({
+  const variantCandidates: ExpansionCandidate[] = variants
+    .slice(0, CONFIG.maxRootsToExplore)
+    .map((variant) => ({
       lexeme: { word: variant.word, language },
       relationship: variant.relationship,
       parentWord: word,
       parentHistoryId: history?.id,
       sourceUrl: variant.url,
-    })),
+    }))
+  const initial: ExpansionCandidate[] = [
+    ...formLemmaCandidates(context, variantCandidates),
+    ...ancestors,
+    ...variantCandidates,
     ...phraseComponents(word, language).map((component) => ({
       lexeme: { word: component, language },
       relationship: 'component' as const,

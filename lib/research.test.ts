@@ -8,6 +8,8 @@ import {
   hasCredibleMainSource,
   phraseComponents,
   expandLexemes,
+  formHistoryHasLemmaAccount,
+  formLemmaCandidates,
 } from '@/lib/research'
 import { extractEtymonlineRelatedEntries, fetchEtymonline } from '@/lib/etymonline'
 import { parseSourceTexts, parseWiktionaryText } from '@/lib/etymologyParser'
@@ -815,6 +817,87 @@ test('component variants preserve query identity, separate scopes and actual HTT
   )
   expect(budget.attempts).toBe(requests.length)
   expect(budget.attempts).toBeLessThanOrEqual(16)
+})
+
+test('a form history researches its lemma and binds the lemma etymology to itself', async () => {
+  const pages: string[] = []
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input)
+    const kvUrl = process.env.KV_REST_API_URL
+    if (kvUrl && url.startsWith(kvUrl)) return upstashMissResponse(init)
+    if (url.includes('en.wiktionary.org/w/api.php')) {
+      const term = new URL(url).searchParams.get('page') ?? ''
+      pages.push(term)
+      if (term !== 'dwindle') return new Response('missing', { status: 404 })
+      return Response.json({
+        parse: {
+          title: 'dwindle',
+          text: '<h2 id="English">English</h2><h3 id="Etymology">Etymology</h3><p>From Middle English <i lang="enm">dwynen</i>, from Old English <i lang="ang">dwīnan</i> (“to waste away”).</p><h3 id="Verb">Verb</h3><p><strong class="headword" lang="en">dwindle</strong></p><ol><li>To decrease, shrink.</li></ol>',
+          tocdata: {
+            sections: [
+              { index: '1', line: 'English', anchor: 'English', level: '2', number: '1' },
+              { index: '2', line: 'Etymology', anchor: 'Etymology', level: '3', number: '1.1' },
+              { index: '3', line: 'Verb', anchor: 'Verb', level: '3', number: '1.2' },
+            ],
+          },
+        },
+      })
+    }
+    return new Response('missing', { status: 404 })
+  }) as typeof fetch
+  const form = {
+    id: 'history:form',
+    source: 'wiktionary' as const,
+    heading: 'Verb',
+    text: 'dwindled simple past and past participle of dwindle',
+    sectionHeadings: ['Verb'],
+    evidenceScopeId: 'scope:form',
+    sourceUrl: 'https://en.wiktionary.org/wiki/dwindled',
+    entryKind: 'form' as const,
+    formOf: { word: 'dwindle', language: 'en' },
+  }
+  const context: ResearchContext = {
+    language: 'en',
+    mainWord: { word: 'dwindled', etymonline: null, wiktionary: null },
+    entryContexts: [form],
+    rootResearch: [],
+    identifiedRoots: [],
+    relatedResearch: [],
+    totalSourcesFetched: 0,
+  }
+  expect(formLemmaCandidates(context)).toEqual([
+    {
+      lexeme: { word: 'dwindle', language: 'en' },
+      relationship: 'form',
+      parentWord: 'dwindled',
+      parentHistoryId: 'history:form',
+      sourceUrl: 'https://en.wiktionary.org/wiki/dwindled',
+    },
+  ])
+  // A redirect to the same lemma already researches it for that history.
+  expect(
+    formLemmaCandidates(context, [
+      {
+        lexeme: { word: 'dwindle', language: 'en' },
+        relationship: 'redirect',
+        parentHistoryId: 'history:form',
+      },
+    ])
+  ).toEqual([])
+  expect(formHistoryHasLemmaAccount(context)).toBe(false)
+
+  await expandLexemes(context, new SourceFetchBudget(16))
+  expect(pages).toContain('dwindle')
+  expect(context.rootResearch.find((item) => item.root === 'dwindle')).toMatchObject({
+    relationship: 'form',
+    parentHistoryId: 'history:form',
+  })
+  const bound = context.parsedChains?.filter(
+    (chain) =>
+      chain.historyId === 'history:form' && chain.evidenceScopeId?.startsWith('scope:continuation:')
+  )
+  expect(bound?.flatMap((chain) => chain.links.map((link) => link.form))).toContain('dwynen')
+  expect(formHistoryHasLemmaAccount(context)).toBe(true)
 })
 
 test('a registered Sanskrit ancestor keeps its dictionary lookup without optional sources', async () => {

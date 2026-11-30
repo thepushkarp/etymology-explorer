@@ -290,7 +290,16 @@ export function deriveEntryContexts(
     } else {
       let lemmaText = group.text
       for (const { section } of formSections) lemmaText = lemmaText.replace(section.text, '').trim()
-      const leftoverIsLemma = lemmaText && !(formSections.length && formOnlyPage)
+      // When every section is a form section and the group has no etymology, what is left
+      // is only the language heading, not a history of its own (pt.wiktionary's cantaram).
+      const headingOnlyLeftover =
+        formSections.length > 0 &&
+        !group.etymologyText &&
+        group.sections.every((section) =>
+          formSections.some((form) => form.section.index === section.index)
+        )
+      const leftoverIsLemma =
+        lemmaText && !headingOnlyLeftover && !(formSections.length && formOnlyPage)
       if (leftoverIsLemma || (formSections.length === 0 && identity.queryIsLemma)) {
         const entryIdentity = historyIdentity([language, word, sourceName, group.anchor, 'lemma'])
         contexts.push({

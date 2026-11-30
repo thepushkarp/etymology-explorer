@@ -513,7 +513,7 @@ export interface RootResearchData {
   etymonlineData: SourceData | null
   wiktionaryData: SourceData | null
   relatedTerms: string[]
-  relationship?: 'component' | 'root' | 'spelling-variant' | 'redirect'
+  relationship?: 'component' | 'root' | 'spelling-variant' | 'redirect' | 'form'
   parentHistoryId?: string
   variantOf?: LexemeRef
   relationshipSourceUrl?: string
