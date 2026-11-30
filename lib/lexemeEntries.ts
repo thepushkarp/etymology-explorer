@@ -134,6 +134,27 @@ export function deriveEntryContexts(
     }))
   }
   const identity = wikidataIdentities(wikidata, word, language)
+  // English has no Wikidata lookup, so English Wiktionary's structured form-of markup
+  // ("past participle of <link>plummet</link>") supplies its lemma/form identity.
+  if (language === 'en') {
+    for (const target of source.lookup?.targets ?? []) {
+      if (
+        target.relationship === 'form' &&
+        target.language === language &&
+        canonicalizeWord(target.word) !== canonicalizeWord(word) &&
+        !identity.formTargets.some(
+          (known) => canonicalizeWord(known) === canonicalizeWord(target.word)
+        )
+      )
+        identity.formTargets.push(target.word)
+    }
+  }
+  // Every headword-bound definition is form-of markup (the form targets prove a headword was
+  // bound), so text left after removing form sections (pronunciation, anagrams) is not a
+  // lemma history of its own.
+  const formOnlyPage =
+    source.lookup?.hasIndependentEntry === false &&
+    source.lookup.targets.some((target) => target.relationship === 'form')
   const groups = source.entryGroups ?? []
   const contexts: ResearchEntryContext[] = []
 
@@ -194,7 +215,9 @@ export function deriveEntryContexts(
       const section =
         matches.find((candidate) =>
           sourceName !== 'wiktionaryNative'
-            ? /\b(?:plural|singular|form|inflection) of\b/i.test(candidate.text)
+            ? /\b(?:plural|singular|form|inflection|past|participle|tense) of\b/i.test(
+                candidate.text
+              )
             : LANGUAGES[language].nativeWiktionary?.formHeading.test(candidate.heading)
         ) ?? matches[0]
       return [{ section, target }]
@@ -265,7 +288,8 @@ export function deriveEntryContexts(
     } else {
       let lemmaText = group.text
       for (const { section } of formSections) lemmaText = lemmaText.replace(section.text, '').trim()
-      if (lemmaText || (formSections.length === 0 && identity.queryIsLemma)) {
+      const leftoverIsLemma = lemmaText && !(formSections.length && formOnlyPage)
+      if (leftoverIsLemma || (formSections.length === 0 && identity.queryIsLemma)) {
         const entryIdentity = historyIdentity([language, word, sourceName, group.anchor, 'lemma'])
         contexts.push({
           id: entryIdentity.id,

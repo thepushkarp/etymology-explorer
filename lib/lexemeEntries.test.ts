@@ -280,3 +280,83 @@ test('all source-explicit histories survive beyond four entries', () => {
   }))
   expect(deriveEntryContexts('vite', 'it', 'wiktionaryNative', source, null)).toHaveLength(7)
 })
+
+describe('English form-of identity', () => {
+  const page = (definitions: string[], hasIndependentEntry: boolean): SourceData => {
+    const sections = [
+      { heading: 'Pronunciation', text: 'IPA: /ˈplʌmɪtɪd/' },
+      ...definitions.map((text, index) => ({ heading: index ? 'Adjective' : 'Verb', text })),
+    ].map((section, index) => ({
+      index: String(index + 2),
+      number: `1.${index + 1}`,
+      heading: section.heading,
+      anchor: section.heading,
+      level: 3,
+      path: [section.heading],
+      text: section.text,
+    }))
+    return {
+      url: 'https://en.wiktionary.org/wiki/plummeted',
+      text: sections.map((section) => section.text).join('\n'),
+      entryGroups: [
+        {
+          index: '1',
+          number: '1',
+          heading: 'English',
+          anchor: 'English',
+          level: 2,
+          text: sections.map((section) => section.text).join('\n'),
+          sections,
+        },
+      ],
+      lookup: {
+        readings: [],
+        forms: [],
+        hasIndependentEntry,
+        targets: [{ word: 'plummet', language: 'en', relationship: 'form' }],
+      },
+    }
+  }
+
+  test('a past-tense page becomes one form history of its lemma', () => {
+    const contexts = deriveEntryContexts(
+      'plummeted',
+      'en',
+      'wiktionary',
+      page(['plummeted simple past and past participle of plummet'], false),
+      null
+    )
+    expect(contexts).toHaveLength(1)
+    expect(contexts[0].entryKind).toBe('form')
+    expect(contexts[0].formOf).toEqual({ word: 'plummet', language: 'en' })
+    expect(contexts[0].heading).toBe('Verb')
+  })
+
+  test('an independent sense keeps its own lemma history beside the form', () => {
+    const contexts = deriveEntryContexts(
+      'plummeted',
+      'en',
+      'wiktionary',
+      page(
+        [
+          'plummeted simple past and past participle of plummet',
+          'plummeted fallen steeply, as prices',
+        ],
+        true
+      ),
+      null
+    )
+    expect(contexts.map((context) => context.entryKind)).toEqual(['lemma', 'form'])
+    expect(contexts[0].text).toContain('fallen steeply')
+    expect(contexts[0].text).not.toContain('past participle of plummet')
+  })
+
+  test('without form-of markup an English page stays a lemma', () => {
+    const source = page(['plummeted simple past and past participle of plummet'], false)
+    delete source.lookup
+    const contexts = deriveEntryContexts('plummeted', 'en', 'wiktionary', source, null)
+    expect(contexts).toHaveLength(1)
+    expect(contexts[0].entryKind).toBe('lemma')
+    expect(contexts[0].formOf).toBeUndefined()
+  })
+})
