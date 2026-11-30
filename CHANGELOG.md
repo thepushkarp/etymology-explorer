@@ -8,6 +8,10 @@ plain-text bullet under a `###` group. `Unreleased` appears only in beta builds.
 
 ## [Unreleased]
 
+### Changed
+
+- Skip the root-finding model call for words whose sources show a single morpheme, and stop fetching Wikipedia and Incels Wiki articles for related terms, so English lookups make fewer paid and external calls.
+
 ### Fixed
 
 - Stop lookups of inflected words such as plummeted from failing when the model labels a word's form differently from its sources; the sources' labels now win.

@@ -10,6 +10,7 @@ import {
   expandLexemes,
   formHistoryHasLemmaAccount,
   formLemmaCandidates,
+  hasMorphemeSignal,
 } from '@/lib/research'
 import { extractEtymonlineRelatedEntries, fetchEtymonlineOutcome } from '@/lib/etymonline'
 import { parseEtymonlineText, parseWiktionaryText } from '@/lib/etymologyParser'
@@ -359,6 +360,24 @@ Compare gainsay.
   })
 })
 
+test('root extraction runs only when the source hints at more than one morpheme', () => {
+  for (const text of [
+    'From tele- + phone.',
+    'from Greek philosophia, from philos "loving" and sophia "wisdom"',
+    'A compound of foot and ball.',
+    'Formed with the suffix -ness.',
+  ]) {
+    expect(hasMorphemeSignal(text)).toBe(true)
+  }
+  for (const text of [
+    'From Latin nexus.',
+    'Old English catt (c. 700), from West Germanic, from Late Latin cattus.',
+    'mid-15c., from Proto-Indo-European roots.',
+  ]) {
+    expect(hasMorphemeSignal(text)).toBe(false)
+  }
+})
+
 describe('extractRootsQuick full sources', () => {
   test('preserves tail evidence in the fallback root-extraction prompt', async () => {
     const previousKey = process.env.OPENROUTER_API_KEY
@@ -618,7 +637,9 @@ describe('conductAgenticResearch phase ordering', () => {
         })
       }
       if (url.includes('etymonline.com/word/traceword'))
-        return new Response('<section class="prose-lg">1590s, from Latin nexus.</section>')
+        return new Response(
+          '<section class="prose-lg">1590s, from Latin nexus. Later read as a compound.</section>'
+        )
       if (new URL(url).hostname === 'fr.wikipedia.org') await optionalReady
       if (new URL(url).searchParams.get('page') === 'nexus') {
         ancestorRequested = true
@@ -1059,7 +1080,9 @@ test('research failure after root extraction retains billed usage for route acco
         usage: { input_tokens: 9, output_tokens: 2, cost: 0.03 },
       })
     if (url.hostname === 'www.etymonline.com' && url.pathname === '/word/fixture')
-      return new Response('<section class="prose-lg">From Latin nexus.</section>')
+      return new Response(
+        '<section class="prose-lg">From Latin nexus. Later read as a compound.</section>'
+      )
     return new Response('', { status: 404 })
   }) as typeof fetch
   const session = createLexemeResearchSession({
