@@ -10,6 +10,7 @@ import { fetchJmdict } from './jmdict'
 import { fetchJapaneseHistorical } from './japaneseHistorical'
 import { fetchMerriamWebster, isMerriamWebsterEnabled } from './merriamWebster'
 import type { MerriamWebsterBudgetRedis } from './merriamWebsterBudget'
+import { SOURCE_USER_AGENT } from './sourceUserAgent'
 
 export interface SpecialistSourceResult {
   provider: SourceProviderId
@@ -194,7 +195,7 @@ function result(
 async function page(url: string, signal?: AbortSignal): Promise<string | null> {
   const response = await fetchWithTimeout(
     url,
-    { headers: { 'User-Agent': 'EtymologyExplorer/1.0 (educational project)' } },
+    { headers: { 'User-Agent': SOURCE_USER_AGENT } },
     CONFIG.timeouts.source,
     signal
   )

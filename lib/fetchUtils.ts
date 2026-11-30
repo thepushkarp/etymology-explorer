@@ -1,4 +1,6 @@
 import { currentSourceFetchBudget } from './sourceFetchBudget'
+import { sourceHostCooldown } from './sourceHostCooldown'
+import { SOURCE_USER_AGENT } from './sourceUserAgent'
 
 // Exact origins, rather than domain suffixes, keep source redirects away from
 // private services, lookalike hosts, alternate ports, and unapproved editions.
@@ -45,6 +47,18 @@ const APP_ORIGINS = [
   'https://api.elevenlabs.io',
   'https://books.google.com',
 ] as const
+
+function isSourceOrigin(origin: string): boolean {
+  return (SOURCE_ORIGINS as readonly string[]).includes(origin)
+}
+
+/** Source hosts get an identifying User-Agent unless the caller set one. */
+function withSourceUserAgent(init: RequestInit): RequestInit {
+  const headers = new Headers(init.headers)
+  if (headers.has('user-agent')) return init
+  headers.set('user-agent', SOURCE_USER_AGENT)
+  return { ...init, headers }
+}
 
 function trustedRequestUrl(target: string | URL | Request, sourceOnly: boolean): URL {
   const parsed = new URL(target instanceof Request ? target.url : String(target))
@@ -108,14 +122,33 @@ export async function fetchWithTimeout(
     const redirect = options.redirect ?? (url instanceof Request ? url.redirect : 'follow')
     for (let hop = 0; ; hop++) {
       composedSignal.throwIfAborted()
+      const sourceHop = isSourceOrigin(target.origin)
+      if (sourceHop && sourceHostCooldown.enabled()) {
+        // A host still inside a shared 429 cooldown gets a synthetic 429: no
+        // network attempt, no budget slot, same handling as a real 429.
+        const remainingMs = await sourceHostCooldown.remainingMs(target.origin)
+        composedSignal.throwIfAborted()
+        if (remainingMs > 0) {
+          if (budget) budget.rateLimited = true
+          return new Response(null, {
+            status: 429,
+            headers: { 'retry-after': String(Math.ceil(remainingMs / 1000)) },
+          })
+        }
+      }
       budget?.reserve()
       onDispatch?.()
       const response = await fetch(target, {
-        ...init,
+        ...(sourceHop ? withSourceUserAgent(init) : init),
         redirect: 'manual',
         signal: composedSignal,
       })
-      if (budget && response.status === 429) budget.rateLimited = true
+      if (response.status === 429) {
+        if (budget) budget.rateLimited = true
+        if (sourceHop && sourceHostCooldown.enabled()) {
+          await sourceHostCooldown.record(target.origin, response.headers.get('retry-after'))
+        }
+      }
       if (redirect === 'manual' || ![301, 302, 303, 307, 308].includes(response.status)) {
         return response
       }

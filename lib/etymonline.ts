@@ -5,6 +5,7 @@ import { fetchWithTimeout } from './fetchUtils'
 import { CONFIG } from './config'
 import { getCachedSource, cacheSource } from './sourceCache'
 import { sourceFailure, sourceHttpFailure } from './sourceOutcome'
+import { SOURCE_USER_AGENT } from './sourceUserAgent'
 
 export type EtymonlineResult = SourceData
 
@@ -131,7 +132,7 @@ export async function fetchEtymonlineOutcome(
   try {
     const response = await fetchWithTimeout(
       url,
-      { headers: { 'User-Agent': 'EtymologyExplorer/1.0 (educational project)' } },
+      { headers: { 'User-Agent': SOURCE_USER_AGENT } },
       CONFIG.timeouts.source,
       signal
     )

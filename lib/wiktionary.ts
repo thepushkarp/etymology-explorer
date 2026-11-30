@@ -24,6 +24,7 @@ import {
   type WiktionaryToc,
 } from './sourceCache'
 import { currentSourceFetchBudget } from './sourceFetchBudget'
+import { SOURCE_USER_AGENT } from './sourceUserAgent'
 
 export type WiktionaryResult = SourceData
 export interface WiktionaryPage {
@@ -100,7 +101,7 @@ export function fetchWiktionaryPage(
       try {
         const response = await fetchWithTimeout(
           url.toString(),
-          { headers: { 'User-Agent': 'EtymologyExplorer/1.0 (educational project)' } },
+          { headers: { 'User-Agent': SOURCE_USER_AGENT } },
           CONFIG.timeouts.source,
           signal
         )

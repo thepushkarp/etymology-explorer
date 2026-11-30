@@ -8,6 +8,11 @@ plain-text bullet under a `###` group. `Unreleased` appears only in beta builds.
 
 ## [Unreleased]
 
+### Fixed
+
+- Stop English root extraction from running out of output tokens before it returns any roots.
+- Back off from Wiktionary, Wikipedia, and Wikidata for their requested Retry-After window after a rate limit, and identify the app to them with a contact URL.
+
 ## [0.2.3] - 2026-11-29
 
 ### Added

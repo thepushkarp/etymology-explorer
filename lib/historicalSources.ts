@@ -5,6 +5,7 @@ import { canonicalizeWord } from './orthography'
 import type { SourceFamilyId, SourceProviderId } from './sourceProviders'
 import type { SourceData } from './types'
 import { cleanWiktionaryHtml, type WiktionaryEntryGroup } from './wiktionaryEntryGroups'
+import { SOURCE_USER_AGENT } from './sourceUserAgent'
 
 export interface HistoricalSourceDescriptor {
   id: SourceProviderId
@@ -13,7 +14,7 @@ export interface HistoricalSourceDescriptor {
   fetch(word: string, signal?: AbortSignal): Promise<SourceData | null>
 }
 
-const HEADERS = { 'User-Agent': 'EtymologyExplorer/1.0 (educational project)' }
+const HEADERS = { 'User-Agent': SOURCE_USER_AGENT }
 
 /** Quantity marks are dictionary notation, not a change to the app's lexical identity. */
 function dictionaryForm(word: string, marks: RegExp): string {
