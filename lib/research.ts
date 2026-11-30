@@ -22,6 +22,7 @@ import {
 } from './etymologyParser'
 import { CONFIG } from './config'
 import { safeError } from './errorUtils'
+import { failureReason, logEvent } from './logEvents'
 import { classifyApiError } from './apiError'
 import {
   buildRootExtractionRequest,
@@ -822,7 +823,7 @@ Return the JSON object only, no explanation:`
     response = await createOpenRouterResponse(request, CONFIG.timeouts.rootExtraction, signal)
   } catch (error) {
     if (signal?.aborted || classifyApiError(error).status === 422) throw error
-    console.error('Root extraction error:', safeError(error))
+    logRootExtractionFailure(error)
     const usage =
       error && typeof error === 'object' && 'usage' in error
         ? (error as { usage?: LlmUsage }).usage
@@ -838,7 +839,7 @@ Return the JSON object only, no explanation:`
     if (classifyApiError(error).status === 422) {
       throw Object.assign(error instanceof Error ? error : new Error(String(error)), { usage })
     }
-    console.error('Root extraction error:', safeError(error))
+    logRootExtractionFailure(error)
     return { roots: [], usage }
   }
 }
@@ -1439,4 +1440,14 @@ export function buildResearchPrompt(context: ResearchContext): string {
       'Some source lookups are incomplete. Absence of retrieved evidence is not evidence that a word or historical form never existed.'
     )
   return sections.join('\n')
+}
+
+/** Root extraction degrades to no roots; only failures other than load shedding are errors. */
+function logRootExtractionFailure(error: unknown) {
+  const reason = failureReason(error)
+  logEvent(
+    reason === 'rate_limited' || reason === 'timeout' ? 'warn' : 'error',
+    '[Research] Root extraction failed',
+    { reason, cause: safeError(error).slice(0, 200) }
+  )
 }

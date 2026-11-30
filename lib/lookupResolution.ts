@@ -10,6 +10,7 @@ import { extractWiktionaryLanguage, fetchWiktionaryPage } from './wiktionary'
 import { fetchWithTimeout } from './fetchUtils'
 import { proposeLookup } from './lookupFallback'
 import { safeError } from './errorUtils'
+import { logEvent } from './logEvents'
 import { levenshteinDistance } from './spellcheck'
 
 const LATIN = /^[\p{Script=Latin}\p{M}'’ -]+$/u
@@ -535,5 +536,5 @@ function logFallback(event: {
   unconfirmed?: string[]
   fetches?: number
 }) {
-  console.info(`[Lookup] Fallback ${JSON.stringify(event)}`)
+  logEvent('info', '[Lookup] Fallback', event)
 }

@@ -42,6 +42,7 @@ import { incrCounter, incrLanguageCounter } from '@/lib/counters'
 import { pronunciationKey } from '@/lib/pronunciation'
 import { prewarmPronunciation, primarySpeechIpa } from '@/lib/pronunciationPrewarm'
 import { safeError } from '@/lib/errorUtils'
+import { logEvent } from '@/lib/logEvents'
 import { getEnv } from '@/lib/env'
 import { CONFIG } from '@/lib/config'
 import { emitSecurityEvent } from '@/lib/telemetry'
@@ -58,6 +59,8 @@ import { normalizeScriptTargets } from '@/lib/scriptTargets'
 export const maxDuration = 300
 const IN_PROGRESS_MESSAGE = 'Request in progress, please retry in a few seconds.'
 class EntryIdentityConflict extends Error {}
+/** Failures already logged with their language, so the request handler does not log them twice. */
+const loggedFailures = new WeakSet<object>()
 
 function classifyRouteError(error: unknown) {
   if (
@@ -131,6 +134,7 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 export async function GET(request: NextRequest) {
+  const startedAt = Date.now()
   const shouldStream = request.nextUrl.searchParams.get('stream') === 'true'
   let lookupResolution: LookupResolution | undefined
   const respond = createResponseAdapter(shouldStream, () => lookupResolution)
@@ -621,11 +625,16 @@ export async function GET(request: NextRequest) {
         const failures: unknown[] = []
         const recordFailure = (language: LanguageCode, error: unknown) => {
           failures.push(error)
-          failedLanguages[language] = languageFailure(error)
-          console.error(
-            '[Research] Language trace failed',
-            JSON.stringify({ word: normalizedWord, language, cause: safeError(error) })
-          )
+          const failure = languageFailure(error)
+          failedLanguages[language] = failure
+          // Rate limits and missing sources are expected under load; validation bugs are not.
+          logEvent(failure.kind === 'transient' ? 'warn' : 'error', '[Etymology] Language failed', {
+            word: normalizedWord,
+            language,
+            kind: failure.kind,
+            cause: safeError(error).slice(0, 300),
+          })
+          if (error && typeof error === 'object') loggedFailures.add(error)
           emit?.({
             type: 'language_failed',
             language,
@@ -717,6 +726,11 @@ export async function GET(request: NextRequest) {
             word: normalizedWord,
             languages: result.languages,
             sourceAttempts: budget.attempts,
+            sourceRefused: budget.refused,
+            ...(result.failedLanguages
+              ? { failedLanguages: Object.keys(result.failedLanguages) }
+              : {}),
+            ms: Date.now() - startedAt,
           },
         })
         deferCounter(() => incrCounter('cache_miss'))
@@ -896,9 +910,20 @@ export async function GET(request: NextRequest) {
         errorType: error.status === 429 ? 'rate_limit' : 'network',
         unaryHeaders: { 'Retry-After': '5' },
       })
-    console.error('Etymology API error:', safeError(error))
-    await incrCounter('error')
     const classified = classifyRouteError(error)
+    if (!(error && typeof error === 'object' && loggedFailures.has(error))) {
+      const kind = languageFailure(error).kind
+      const expected = kind === 'transient' || classified.status < 500
+      logEvent(expected ? 'warn' : 'error', '[Etymology] Request failed', {
+        word: request.nextUrl.searchParams.get('word'),
+        language: request.nextUrl.searchParams.get('language'),
+        status: classified.status,
+        kind,
+        cause: safeError(error).slice(0, 300),
+        ms: Date.now() - startedAt,
+      })
+    }
+    await incrCounter('error')
     return respond.error(classified.message, {
       status: classified.status,
       errorType: classified.streamErrorType,

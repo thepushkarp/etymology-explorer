@@ -1,5 +1,6 @@
 import { CONFIG } from './config'
 import { safeError } from './errorUtils'
+import { logSourceFailure } from './logEvents'
 import { fetchWithTimeout } from './fetchUtils'
 import { LANGUAGES, type LanguageCode } from './languages'
 import { canonicalizeWord, sameSpelling } from './orthography'
@@ -99,7 +100,7 @@ export async function getWordSuggestionsWithMeta(
         return data[1] as unknown[]
       } catch (error) {
         if (signal?.aborted) throw error
-        console.error('Spelling suggestions failed:', safeError(error))
+        logSourceFailure('wiktionarySuggestions', error, { query: term, edition })
         return null
       }
     })

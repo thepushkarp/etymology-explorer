@@ -56,8 +56,7 @@ function research(lower: Section[], upper: Section[]) {
   scopeEnglishHistories(context)
   return finalizeResult(
     etymologyResult({ word: 'macarena', definition: 'Meaning' }, context),
-    context,
-    'standard'
+    context
   )
 }
 

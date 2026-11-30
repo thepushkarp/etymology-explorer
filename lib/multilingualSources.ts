@@ -1,6 +1,6 @@
 import { canonicalizeWord } from './orthography'
 import { CONFIG } from './config'
-import { safeError } from './errorUtils'
+import { logSourceFailure } from './logEvents'
 import { fetchWithTimeout } from './fetchUtils'
 import { LANGUAGES, type LanguageCode } from './languages'
 import { cacheSource, getCachedSource } from './sourceCache'
@@ -104,7 +104,7 @@ export async function fetchFreeDictionaryApi(
     void cacheSource('multilingualDictionary', word, result, undefined, language)
     return result
   } catch (error) {
-    console.error('[Research] FreeDictionaryAPI fetch failed:', safeError(error))
+    logSourceFailure('freeDictionaryApi', error, { word, language })
     throw error
   }
 }
@@ -251,7 +251,7 @@ export async function fetchWikidataLexeme(
     void cacheSource('wikidataLexeme', word, result, undefined, language)
     return result
   } catch (error) {
-    console.error('[Research] Wikidata Lexeme fetch failed:', safeError(error))
+    logSourceFailure('wikidataLexeme', error, { word, language })
     throw error
   }
 }
@@ -282,7 +282,7 @@ export async function fetchDicionarioAberto(
     void cacheSource('dicionarioAberto', word, result, undefined, 'pt')
     return result
   } catch (error) {
-    console.error('[Research] Dicionário Aberto fetch failed:', safeError(error))
+    logSourceFailure('dicionarioAberto', error, { word, language: 'pt' })
     throw error
   }
 }

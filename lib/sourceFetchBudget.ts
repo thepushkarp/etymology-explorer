@@ -13,6 +13,8 @@ export class SourceFetchBudgetExceeded extends Error {
 /** Scoped to source adapters, never to synthesis or root-extraction LLM calls. */
 export class SourceFetchBudget {
   attempts = 0
+  /** Fetches turned away because the cap was reached; reported once per request. */
+  refused = 0
   rateLimited = false
 
   private _maximum: number
@@ -54,7 +56,10 @@ export class SourceFetchBudget {
   }
 
   reserve(): void {
-    if (this.exhausted) throw new SourceFetchBudgetExceeded()
+    if (this.exhausted) {
+      this.refused++
+      throw new SourceFetchBudgetExceeded()
+    }
     this.attempts++
   }
 

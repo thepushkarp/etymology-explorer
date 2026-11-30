@@ -115,7 +115,7 @@ describe('modern usage evidence', () => {
         },
         context
       )
-      const finalized = finalizeResult(result, context, 'standard')
+      const finalized = finalizeResult(result, context)
       expect(finalized.modernUsage).toEqual(
         accepted
           ? { hasSlangMeaning: true, slangDefinition: definition, contexts: ['Internet culture'] }
@@ -203,7 +203,7 @@ test('canonical primary prose is projected and citations come from research', ()
     { text: 'Le café au lait refroidit.', translation: 'The café au lait is getting cold.' },
   ]
   result.histories[0].examples = examples
-  const finalized = finalizeResult(result, context, 'standard')
+  const finalized = finalizeResult(result, context)
   expect(finalized.definition).toBe('primary')
   expect(finalized.examples).toEqual(examples)
   expect(finalized.pronunciation).toBe('/x/')
@@ -214,10 +214,10 @@ test('history and entry readings are copied from their exact source contexts', (
   const { result, context } = scopedFixture()
   result.transliteration = 'invented entry reading'
   result.histories[0].transliteration = 'invented history reading'
-  expect(finalizeResult(result, context, 'standard').transliteration).toBeUndefined()
+  expect(finalizeResult(result, context).transliteration).toBeUndefined()
   expect(result.histories[0].transliteration).toBeUndefined()
   context.entryContexts![0].transliteration = 'source reading'
-  const finalized = finalizeResult(result, context, 'standard')
+  const finalized = finalizeResult(result, context)
   expect(finalized.transliteration).toBe('source reading')
   expect(finalized.histories[0].transliteration).toBe('source reading')
 })
@@ -225,10 +225,10 @@ test('counterparts come only from the matching source context', () => {
   const { result, context } = scopedFixture()
   result.counterparts = [{ word: 'invented', language: 'en' }]
   result.histories[0].counterparts = result.counterparts
-  expect(finalizeResult(result, context, 'standard').counterparts).toBeUndefined()
+  expect(finalizeResult(result, context).counterparts).toBeUndefined()
   expect(result.histories[0].counterparts).toBeUndefined()
   context.entryContexts![0].counterparts = [{ word: 'کتاب', language: 'ur' }]
-  const finalized = finalizeResult(result, context, 'standard')
+  const finalized = finalizeResult(result, context)
   expect(finalized.counterparts).toEqual([{ word: 'کتاب', language: 'ur' }])
   expect(finalized.histories[0].counterparts).toEqual(finalized.counterparts)
 })
@@ -254,11 +254,11 @@ test('a senses-only fallback cannot publish an ancestry graph', () => {
     url: 'https://freedictionaryapi.com',
   }
   result.histories[0].ancestryGraph = { branches: [{ root: 'invented', stages: [] }] }
-  expect(() => finalizeResult(result, context, 'streaming')).toThrow(
+  expect(() => finalizeResult(result, context)).toThrow(
     'dictionary fallback cannot establish ancestry'
   )
   result.histories[0].ancestryGraph = { branches: [] }
-  const finalized = finalizeResult(result, context, 'streaming')
+  const finalized = finalizeResult(result, context)
   expect(finalized.ancestryGraph.branches).toEqual([])
   expect(
     finalized.sources.find((source) => source.name === 'multilingualDictionary')?.sourceFamily
@@ -271,7 +271,7 @@ test('a changed evidence scope fails before an identity can be published', () =>
     ...context.lexicalGraph!.histories[0],
     evidenceScopeIds: ['scope1'],
   }
-  expect(() => finalizeResult(result, context, 'streaming')).toThrow('history identity changed')
+  expect(() => finalizeResult(result, context)).toThrow('history identity changed')
 })
 
 test('an encyclopedia-only history cannot establish a lexical ancestry', () => {
@@ -284,7 +284,7 @@ test('an encyclopedia-only history cannot establish a lexical ancestry', () => {
       },
     ],
   }
-  expect(() => finalizeResult(result, context, 'streaming')).toThrow(
+  expect(() => finalizeResult(result, context)).toThrow(
     'contextual or senses-only source cannot establish ancestry'
   )
 })

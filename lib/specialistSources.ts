@@ -1,6 +1,6 @@
 import { CONFIG } from './config'
 import { fetchWithTimeout } from './fetchUtils'
-import { safeError } from './errorUtils'
+import { logSourceFailure } from './logEvents'
 import type { LanguageCode } from './languages'
 import { canonicalizeWord } from './orthography'
 import { decodeHtmlEntities } from './sourceText'
@@ -212,10 +212,7 @@ function settledEntryGroups(
   signal?.throwIfAborted()
   return entries.map((entry, index) => {
     if (entry.status === 'fulfilled') return entry.value
-    console.warn(
-      `[SpecialistSources] Entry fetch failed for ${links[index]}:`,
-      safeError(entry.reason)
-    )
+    logSourceFailure('specialist', entry.reason, { url: links[index] })
     return []
   })
 }

@@ -1,6 +1,7 @@
 import { canonicalizeWord, isValidWord } from '@/lib/validation'
 import { CONFIG } from '@/lib/config'
 import { fetchWithTimeout } from '@/lib/fetchUtils'
+import { logSourceFailure } from '@/lib/logEvents'
 import type { NgramResult } from '@/lib/types'
 
 interface NgramApiEntry {
@@ -9,7 +10,9 @@ interface NgramApiEntry {
 }
 
 export type NgramLookupResult =
-  { status: 'ok'; data: NgramResult } | { status: 'not_found' } | { status: 'error' }
+  | { status: 'ok'; data: NgramResult }
+  | { status: 'not_found' }
+  | { status: 'error' }
 
 export async function fetchNgramStatus(
   word: string,
@@ -73,7 +76,7 @@ export async function fetchNgramStatus(
       },
     }
   } catch (error) {
-    console.error('Ngram fetch failed:', error)
+    logSourceFailure('ngrams', error, { word: trimmedWord })
     return { status: 'error' }
   }
 }

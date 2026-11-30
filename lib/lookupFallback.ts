@@ -5,6 +5,7 @@ import { createOpenRouterResponse, extractOutputText, extractUsage } from './ope
 import { getRedis } from './redis'
 import { releaseLock, tryAcquireLock } from './singleflight'
 import { safeError } from './errorUtils'
+import { failureReason, logEvent } from './logEvents'
 import type { LanguageCode } from './languages'
 import type { LlmUsage } from './types'
 import { canonicalizeWord, isValidWord } from './validation'
@@ -85,11 +86,11 @@ export async function proposeLookup(
   if (lock.status !== 'acquired')
     throw new LookupProposalUnavailable(lock.status === 'busy' ? 429 : 503)
   let usage: LlmUsage | undefined
+  const startedAt = Date.now()
   try {
     signal?.throwIfAborted()
     const late = await read()
     if (late.success) return late.data.candidates
-    const startedAt = Date.now()
     const response = await createOpenRouterResponse(
       {
         model: CONFIG.model,
@@ -150,7 +151,15 @@ export async function proposeLookup(
       usage = error.usage as LlmUsage
     signal?.throwIfAborted()
     if (error instanceof LookupProposalUnavailable) throw error
-    console.warn('[Lookup] Proposal unavailable:', safeError(error))
+    logProposal({
+      language,
+      input: word,
+      outcome: 'error',
+      reason: failureReason(error),
+      cause: safeError(error).slice(0, 200),
+      ms: Date.now() - startedAt,
+      outputTokens: usage?.outputTokens,
+    })
     // Empty, malformed and unverified outputs remain retryable, without another paid call in this minute.
     await save({ candidates: [] })
     return []
@@ -160,15 +169,16 @@ export async function proposeLookup(
   }
 }
 
-/** One JSON line per proposal request, so production logs show whether the model ran. */
+/** One line per proposal request, so production logs show whether the model ran. */
 function logProposal(event: {
   language: LanguageCode
   input: string
-  outcome: 'skipped' | 'cached' | 'model'
+  outcome: 'skipped' | 'cached' | 'model' | 'error'
   reason?: string
+  cause?: string
   candidates?: number
   ms?: number
   outputTokens?: number
 }) {
-  console.info(`[Lookup] Proposal ${JSON.stringify(event)}`)
+  logEvent('info', '[Lookup] Proposal', event)
 }
