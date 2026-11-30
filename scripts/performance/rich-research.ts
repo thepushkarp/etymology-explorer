@@ -203,8 +203,7 @@ try {
           item.model = request.model
           // UTF-8 bytes conservatively bound input tokens, including schema and instructions.
           const maximumInputTokens = Buffer.byteLength(JSON.stringify(request))
-          // Uncapped requests (root extraction) reserve the synthesis ceiling.
-          const maximumOutputTokens = Number(request.max_output_tokens ?? CONFIG.synthesisMaxTokens)
+          const maximumOutputTokens = Number(request.max_output_tokens ?? CONFIG.llmMaxOutputTokens)
           const pricing = CONFIG.costTracking.pricingPerMillionTokens
           const reservedUSD =
             (maximumInputTokens * pricing.input + maximumOutputTokens * pricing.output) / 1_000_000

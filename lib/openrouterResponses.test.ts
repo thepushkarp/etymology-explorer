@@ -14,7 +14,7 @@ describe('openrouterResponses', () => {
     expect(request.model).toBe('openai/gpt-6-luna')
     expect(request.reasoning).toEqual({ effort: 'low', exclude: true })
     expect(request.models).toEqual(['openai/gpt-5.4-mini', 'google/gemini-3.5-flash'])
-    expect(request.max_output_tokens).toBe(9000)
+    expect(request.max_output_tokens).toBe(10_000)
     expect(request.text.format).toMatchObject({
       type: 'json_schema',
       name: 'etymology_result',
@@ -88,8 +88,9 @@ describe('openrouterResponses', () => {
     // require_parameters is synthesis-only: adding it here slow-routed the
     // small extraction call from ~1s to 15s+ in live tests.
     expect('provider' in request).toBe(false)
-    // Uncapped: hidden reasoning shares max_output_tokens with the answer.
-    expect('max_output_tokens' in request).toBe(false)
+    // Hidden reasoning shares max_output_tokens with the answer, so root
+    // extraction gets the same ceiling as synthesis, not a tiny one.
+    expect(request.max_output_tokens).toBe(10_000)
     expect(request.text.format).toMatchObject({
       type: 'json_schema',
       name: 'root_object',

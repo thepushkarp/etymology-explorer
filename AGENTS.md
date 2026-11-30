@@ -122,7 +122,7 @@ The app operates in **public mode** with server-side cost controls (added in PR 
 - **`lib/config.ts`** - Centralized configuration:
   - Per-IP rate caps: etymology 20/min + 200/day, pronunciation 20/min, general 60/min
   - USD monthly limit: $10/month (conservative fallback-chain pricing in `costTracking` when OpenRouter omits provider-reported cost)
-  - Timeouts: source fetches 5s, synthesis LLM 90s, root-extraction LLM 15s (its only bound: root extraction sends no max_output_tokens, because hidden reasoning shares that cap), TTS 15s
+  - Timeouts: source fetches 5s, synthesis LLM 90s, root-extraction LLM 15s (synthesis and root extraction share a 10k max_output_tokens ceiling, because hidden reasoning counts against it), TTS 15s
   - Word/phrase validation: maximum 120 canonical characters; Unicode letters/marks, spaces, apostrophes, and hyphens
   - Source HTTP budget: min(96, base + 16 × (resolved languages − 1)), where base is 64 in Auto and 32 with an explicit hint. Counts actual attempts including resolution, primary, fallback, and enrichment requests; no source-text clipping
   - Rate limits, singleflight settings, feature flags

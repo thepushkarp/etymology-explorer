@@ -37,8 +37,7 @@ export type OpenRouterRequest = {
   models?: readonly string[]
   input: string
   reasoning?: ReasoningConfig
-  /** Omitted on root extraction: hidden reasoning shares this cap with the tiny JSON answer. */
-  max_output_tokens?: number
+  max_output_tokens: number
   text: { format: JsonSchemaFormat | TextFormat }
   // Route only to providers that support every request parameter — without
   // this, OpenRouter may silently drop text.format on non-supporting hosts.
@@ -142,7 +141,7 @@ function synthesisReasoningForModel(model: string): ReasoningConfig | undefined 
 
 function buildRequest(
   input: string,
-  maxOutputTokens: number | undefined,
+  maxOutputTokens: number,
   format: JsonSchemaFormat | TextFormat,
   reasoning: ReasoningConfig | undefined,
   model?: string,
@@ -151,10 +150,8 @@ function buildRequest(
   const request: OpenRouterRequest = {
     model: model ?? CONFIG.model,
     input,
+    max_output_tokens: maxOutputTokens,
     text: { format },
-  }
-  if (maxOutputTokens !== undefined) {
-    request.max_output_tokens = maxOutputTokens
   }
   if (fallbackModels && fallbackModels.length > 0) {
     request.models = fallbackModels
@@ -169,7 +166,7 @@ export function buildSynthesisRequest(input: string, model?: string): OpenRouter
   const resolvedModel = model ?? CONFIG.model
   const request = buildRequest(
     input,
-    CONFIG.synthesisMaxTokens,
+    CONFIG.llmMaxOutputTokens,
     {
       type: 'json_schema',
       name: 'etymology_result',
@@ -189,11 +186,11 @@ export function buildSynthesisRequest(input: string, model?: string): OpenRouter
 export function buildRootExtractionRequest(input: string): OpenRouterRequest {
   return buildRequest(
     input,
-    // No output cap. Low-effort reasoning is billed against max_output_tokens
-    // even when its trace is excluded, so the old 100-token cap sometimes ran out
-    // before the roots JSON was written (status=incomplete, max_output_tokens).
-    // The root-extraction timeout still bounds a runaway response.
-    undefined,
+    // Same ceiling as synthesis. Low-effort reasoning is billed against
+    // max_output_tokens even when its trace is excluded, so the old 100-token cap
+    // sometimes ran out before the roots JSON was written
+    // (status=incomplete, max_output_tokens).
+    CONFIG.llmMaxOutputTokens,
     {
       type: 'json_schema',
       name: 'root_object',
