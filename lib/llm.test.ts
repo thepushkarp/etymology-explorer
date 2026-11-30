@@ -276,6 +276,55 @@ test('a changed evidence scope fails before an identity can be published', () =>
   )
 })
 
+test('a relabeled inflected form keeps the source classification instead of failing', () => {
+  const { result, context } = scopedFixture()
+  // The model reads "past tense of ..." and reclassifies a source lemma as a form.
+  result.histories[0] = {
+    ...result.histories[0],
+    entryKind: 'form',
+    lemmaNodeId: 'lemma:h1:fr:cafe',
+    formOf: { word: 'café', language: 'fr' },
+  }
+  const warn = console.warn
+  const warnings: unknown[][] = []
+  console.warn = (...args: unknown[]) => void warnings.push(args)
+  try {
+    const finalized = finalizeResult(result, context)
+    expect(finalized.histories[0]).toMatchObject({
+      entryKind: 'lemma',
+      queryNodeId: 'q1',
+      lemmaNodeId: 'q1',
+    })
+    expect(finalized.histories[0].formOf).toBeUndefined()
+  } finally {
+    console.warn = warn
+  }
+  const line = warnings.map((args) => String(args[0])).find((text) => text.includes('Restored'))
+  expect(line).toContain('entryKind: expected \\"lemma\\", got \\"form\\"')
+})
+
+test('a missing source formOf is restored from the source history', () => {
+  const { result, context } = scopedFixture()
+  context.lexicalGraph!.histories[0] = {
+    ...context.lexicalGraph!.histories[0],
+    entryKind: 'form',
+    lemmaNodeId: 'lemma:h1',
+    formOf: { word: 'café', language: 'fr' },
+  }
+  const warn = console.warn
+  console.warn = () => {}
+  try {
+    const finalized = finalizeResult(result, context)
+    expect(finalized.histories[0]).toMatchObject({
+      entryKind: 'form',
+      lemmaNodeId: 'lemma:h1',
+      formOf: { word: 'café', language: 'fr' },
+    })
+  } finally {
+    console.warn = warn
+  }
+})
+
 test('an encyclopedia-only history cannot establish a lexical ancestry', () => {
   const { result, context } = scopedFixture()
   result.histories[0].ancestryGraph = {

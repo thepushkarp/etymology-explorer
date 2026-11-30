@@ -8,6 +8,10 @@ plain-text bullet under a `###` group. `Unreleased` appears only in beta builds.
 
 ## [Unreleased]
 
+### Fixed
+
+- Stop lookups of inflected words such as plummeted from failing when the model labels a word's form differently from its sources; the sources' labels now win.
+
 ## [0.2.4] - 2026-11-30
 
 ### Changed

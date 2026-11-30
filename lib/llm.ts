@@ -7,6 +7,7 @@ import {
   SourceRecord,
   ResearchContext,
   LexicalHistory,
+  LexicalHistoryCandidate,
   AncestryBranch,
   ResearchEntryContext,
   LexemeRef,
@@ -605,6 +606,37 @@ function identityDiff(fields: string[], history: object, candidate: object | und
     .join('; ')})`
 }
 
+// The source graph owns a history's classification; the model only echoes it. When the echo drifts
+// (say, a definition reading "past tense of plummet" tempts it to call a source "lemma" a "form"),
+// restore the source values rather than fail the whole lookup.
+const CLASSIFICATION_FIELDS = ['queryNodeId', 'lemmaNodeId', 'entryKind', 'formOf'] as const
+
+function adoptSourceClassification(
+  history: LexicalHistory,
+  candidate: LexicalHistoryCandidate,
+  researchContext: ResearchContext
+): void {
+  const formOfMatches = candidate.formOf
+    ? history.formOf?.word === candidate.formOf.word &&
+      history.formOf.language === candidate.formOf.language
+    : history.formOf === undefined
+  const changed = CLASSIFICATION_FIELDS.filter((field) =>
+    field === 'formOf' ? !formOfMatches : history[field] !== candidate[field]
+  )
+  if (!changed.length) return
+  logEvent('warn', '[LLM] Restored history classification', {
+    word: researchContext.mainWord.word,
+    language: researchContext.language,
+    historyId: history.id,
+    diff: identityDiff([...changed], history, candidate),
+  })
+  history.queryNodeId = candidate.queryNodeId
+  history.lemmaNodeId = candidate.lemmaNodeId
+  history.entryKind = candidate.entryKind
+  if (candidate.formOf) history.formOf = { ...candidate.formOf }
+  else delete history.formOf
+}
+
 function sameStrings(left: string[], right: string[]): boolean {
   if (left.length !== right.length) return false
   const sortedRight = [...right].sort()
@@ -1083,26 +1115,20 @@ function finalizeHistories(result: EtymologyResult, researchContext: ResearchCon
       )
     }
     const candidate = candidates.find((entry) => entry.id === history.id)
-    const formOfMatches = candidate?.formOf
-      ? history.formOf?.word === candidate.formOf.word &&
-        history.formOf.language === candidate.formOf.language
-      : history.formOf === undefined
-    const changed = !candidate
-      ? ['id']
-      : [
-          history.queryNodeId !== candidate.queryNodeId && 'queryNodeId',
-          history.lemmaNodeId !== candidate.lemmaNodeId && 'lemmaNodeId',
-          history.entryKind !== candidate.entryKind && 'entryKind',
-          !formOfMatches && 'formOf',
-          !sameStrings(history.evidenceScopeIds, candidate.evidenceScopeIds) && 'evidenceScopeIds',
-        ].filter((field): field is string => Boolean(field))
-    if (changed.length) {
-      // Name each differing field with both values, so production logs show what the model changed.
+    if (!candidate) {
       throw new Error(
         `Schema validation failed: history identity changed for ${history.id} ` +
-          identityDiff(changed, history, candidate)
+          identityDiff(['id'], history, candidate)
       )
     }
+    // Evidence scopes decide which source evidence a history may cite, so a changed scope is a real error.
+    if (!sameStrings(history.evidenceScopeIds, candidate.evidenceScopeIds)) {
+      throw new Error(
+        `Schema validation failed: history identity changed for ${history.id} ` +
+          identityDiff(['evidenceScopeIds'], history, candidate)
+      )
+    }
+    adoptSourceClassification(history, candidate, researchContext)
 
     validateHistoryGraph(history, researchContext)
     const scopedChains = (researchContext.parsedChains ?? []).filter(
