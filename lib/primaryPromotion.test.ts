@@ -182,7 +182,7 @@ describe('fallback-to-primary promotions and multilingual fallback', () => {
       sources: [],
     }
 
-    const finalized = finalizeResult(rawResult, context, 'standard')
+    const finalized = finalizeResult(rawResult, context)
     const stages = finalized.histories![0].ancestryGraph.branches[0].stages
     // Reconstructed PIE stage from corroboration-only chain must NOT survive pruning.
     expect(stages.map((s) => s.form)).toEqual(['voluminosus'])

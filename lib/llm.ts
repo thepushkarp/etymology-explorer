@@ -36,6 +36,7 @@ import {
 } from './languages'
 import type { ParsedEtymChain } from './etymologyParser'
 import { safeError } from './errorUtils'
+import { logEvent } from './logEvents'
 import {
   lexicalSourceRecords,
   mainSourceRecords,
@@ -590,6 +591,20 @@ function attachSources(result: EtymologyResult, researchContext: ResearchContext
   return result
 }
 
+function identityDiff(fields: string[], history: object, candidate: object | undefined): string {
+  const brief = (value: unknown) => {
+    const text = JSON.stringify(value) ?? 'undefined'
+    return text.length > 80 ? `${text.slice(0, 77)}...` : text
+  }
+  if (!candidate) return '(no source-defined history has this id)'
+  return `(${fields
+    .map(
+      (field) =>
+        `${field}: expected ${brief((candidate as Record<string, unknown>)[field])}, got ${brief((history as Record<string, unknown>)[field])}`
+    )
+    .join('; ')})`
+}
+
 function sameStrings(left: string[], right: string[]): boolean {
   if (left.length !== right.length) return false
   const sortedRight = [...right].sort()
@@ -1072,15 +1087,21 @@ function finalizeHistories(result: EtymologyResult, researchContext: ResearchCon
       ? history.formOf?.word === candidate.formOf.word &&
         history.formOf.language === candidate.formOf.language
       : history.formOf === undefined
-    if (
-      !candidate ||
-      history.queryNodeId !== candidate.queryNodeId ||
-      history.lemmaNodeId !== candidate.lemmaNodeId ||
-      history.entryKind !== candidate.entryKind ||
-      !formOfMatches ||
-      !sameStrings(history.evidenceScopeIds, candidate.evidenceScopeIds)
-    ) {
-      throw new Error(`Schema validation failed: history identity changed for ${history.id}`)
+    const changed = !candidate
+      ? ['id']
+      : [
+          history.queryNodeId !== candidate.queryNodeId && 'queryNodeId',
+          history.lemmaNodeId !== candidate.lemmaNodeId && 'lemmaNodeId',
+          history.entryKind !== candidate.entryKind && 'entryKind',
+          !formOfMatches && 'formOf',
+          !sameStrings(history.evidenceScopeIds, candidate.evidenceScopeIds) && 'evidenceScopeIds',
+        ].filter((field): field is string => Boolean(field))
+    if (changed.length) {
+      // Name each differing field with both values, so production logs show what the model changed.
+      throw new Error(
+        `Schema validation failed: history identity changed for ${history.id} ` +
+          identityDiff(changed, history, candidate)
+      )
     }
 
     validateHistoryGraph(history, researchContext)
@@ -1130,8 +1151,7 @@ function finalizeHistories(result: EtymologyResult, researchContext: ResearchCon
 
 export function finalizeResult(
   result: EtymologyResult,
-  researchContext: ResearchContext,
-  phase: 'standard' | 'streaming'
+  researchContext: ResearchContext
 ): EtymologyResult {
   const requestedWord = researchContext.mainWord.word
   if (typeof result.word !== 'string' || !sameSpelling(result.word, requestedWord)) {
@@ -1150,10 +1170,7 @@ export function finalizeResult(
   const validated = EtymologyResultSchema.safeParse(result)
   if (!validated.success) {
     const issue = validated.error.issues[0]
-    console.error(
-      `[LLM] Schema validation failed after ${phase} enrichment:`,
-      JSON.stringify({ message: issue?.message, path: issue?.path, code: issue?.code })
-    )
+    // Logged once by the caller: as a retry reason, or as the language's failure.
     throw new Error(`Schema validation failed: ${issue?.message} at ${issue?.path?.join('.')}`)
   }
 
@@ -1233,8 +1250,7 @@ export async function synthesizeFromResearch(
                 histories: [raw],
                 sources: [],
               } as unknown as EtymologyResult,
-              { ...researchContext, lexicalGraph: { ...graph, histories: [candidate] } },
-              'streaming'
+              { ...researchContext, lexicalGraph: { ...graph, histories: [candidate] } }
             )
             ready.set(candidate.id, projection.histories[0])
             changed = true
@@ -1304,8 +1320,7 @@ export async function synthesizeFromResearch(
                     histories: pendingSections.get('histories'),
                     sources: [],
                   } as unknown as EtymologyResult,
-                  researchContext,
-                  'streaming'
+                  researchContext
                 )
                 for (const name of ['primaryHistoryId', 'histories']) {
                   publish(name, (primary as unknown as Record<string, unknown>)[name])
@@ -1334,11 +1349,7 @@ export async function synthesizeFromResearch(
       addUsage(totalUsage, generated.usage)
 
       if (identityError) throw identityError
-      const result = finalizeResult(
-        generated.result,
-        researchContext,
-        attempt === 0 && options?.onSection ? 'streaming' : 'standard'
-      )
+      const result = finalizeResult(generated.result, researchContext)
       if (options?.onSection) {
         for (const section of pendingSections.keys()) {
           if (publishedSections.has(section)) continue
@@ -1377,14 +1388,13 @@ export async function synthesizeFromResearch(
             '\nUse only the supplied source-scoped evidence. Preserve every history identity; ' +
             'include attested ancestry where required and do not invent missing links.'
         }
-        console.warn(
-          '[LLM] Retrying synthesis after recoverable failure',
-          JSON.stringify({
-            word: researchContext.mainWord.word,
-            language,
-            kind: retryTransport ? 'transient' : 'validation',
-          })
-        )
+        logEvent('warn', '[LLM] Retrying synthesis', {
+          word: researchContext.mainWord.word,
+          language,
+          attempt: attempt + 1,
+          kind: retryTransport ? 'transient' : malformed ? 'malformed' : 'validation',
+          cause: safeError(error).slice(0, 400),
+        })
         if (publishedSections.size) options?.onSection?.('synthesis_reset', null)
         continue
       }

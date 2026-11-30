@@ -360,8 +360,7 @@ test('Macarena preserves the RAE adjective and the capitalized Spanish name thro
   })
   const result = finalizeResult(
     etymologyResult({ word: 'macarena', definition: 'Meaning' }, context),
-    context,
-    'standard'
+    context
   )
   expect(historyChoices(result).map((item) => item.label)).toEqual([
     'Meaning',

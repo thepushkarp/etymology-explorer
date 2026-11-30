@@ -1,5 +1,6 @@
 import { afterEach, expect, spyOn, test } from 'bun:test'
 import { japaneseReadings, resolveLookup } from './lookupResolution'
+import { CONFIG } from './config'
 import { createLexemeResearchSession } from './lexemeResearch'
 import { SourceFetchBudget } from './sourceFetchBudget'
 import { extractWiktionaryLanguage } from './wiktionary'
@@ -362,6 +363,37 @@ test('one model-proposed homophone is a choice, never proof of unique romanizati
   proposal.mockResolvedValue([{ word: '白', reading: 'shiro', relationship: 'form' }])
   const falseForm = await resolveLookup('shiro', setup({ 白: source('白', 'shiro') }), 'ja')
   expect(falseForm.resolution?.candidates).toEqual([])
+})
+
+test('fallback logs which proposals verified, failed checks, or had no entry', async () => {
+  const features = CONFIG.features as { lookupFallback: boolean }
+  const enabled = features.lookupFallback
+  features.lookupFallback = true
+  restorers.push(() => {
+    features.lookupFallback = enabled
+  })
+  const proposal = spyOn(fallback, 'proposeLookup').mockResolvedValue([
+    { word: '白', reading: 'shiro', relationship: 'romanization' },
+    { word: '黒', reading: 'kuro', relationship: 'form' },
+    { word: '城', reading: 'shiro', relationship: 'romanization' },
+  ])
+  const info = spyOn(console, 'info').mockImplementation(() => {})
+  restorers.push(
+    () => proposal.mockRestore(),
+    () => info.mockRestore()
+  )
+  await resolveLookup('shiro', setup({ 白: source('白', 'shiro'), 黒: source('黒', 'kuro') }), 'ja')
+  const line = info.mock.calls
+    .map(([text]) => String(text))
+    .find((text) => text.startsWith('[Lookup] Fallback '))
+  expect(JSON.parse(line!.slice('[Lookup] Fallback '.length))).toMatchObject({
+    language: 'ja',
+    input: 'shiro',
+    outcome: 'verified',
+    verified: ['白 (romanization)'],
+    rejected: ['黒 (form)'],
+    unconfirmed: ['城 (romanization)'],
+  })
 })
 
 test('conjugation parser excludes other-language tables and ordinary definition text', () => {

@@ -77,7 +77,7 @@ describe('English source-defined histories', () => {
   test('four source sections stay independent while related name senses share one history', () => {
     const research = dickContext()
     expect(new Set(research.entryContexts!.map((entry) => entry.evidenceScopeId)).size).toBe(4)
-    const finalized = finalizeResult(result(research), research, 'standard')
+    const finalized = finalizeResult(result(research), research)
     expect(finalized.histories).toHaveLength(4)
     expect(finalized.definition).toBe('definition 1')
     expect(typeof finalized.lore).toBe('string')
@@ -92,7 +92,7 @@ describe('English source-defined histories', () => {
         stages: [{ stage: 'Old High German', form: 'Rihhart', note: 'wrong history' }],
       },
     ]
-    expect(() => finalizeResult(generated, research, 'streaming')).toThrow('another history')
+    expect(() => finalizeResult(generated, research)).toThrow('another history')
   })
 
   test('an early primary history retains foreign evidence checks before publishing prose', async () => {
@@ -151,17 +151,17 @@ describe('English source-defined histories', () => {
       ],
       mergePoint: { form: 'Rihhart', note: 'foreign history' },
     }
-    expect(() => finalizeResult(generated, research, 'standard')).toThrow('another history')
+    expect(() => finalizeResult(generated, research)).toThrow('another history')
   })
 
   test('rejects changed scope IDs and missing source histories', () => {
     const research = dickContext()
     const generated = result(research)
     generated.histories[0].evidenceScopeIds = ['foreign-scope']
-    expect(() => finalizeResult(generated, research, 'standard')).toThrow('identity changed')
+    expect(() => finalizeResult(generated, research)).toThrow('identity changed')
     const missing = result(research)
     delete (missing as Partial<EtymologyResult>).histories
-    expect(() => finalizeResult(missing, research, 'standard')).toThrow('histories are missing')
+    expect(() => finalizeResult(missing, research)).toThrow('histories are missing')
   })
 
   test('rejects duplicate ancestry paths that emerge only after reconstructed roots are pruned', () => {
@@ -183,9 +183,7 @@ describe('English source-defined histories', () => {
         ],
       },
     ]
-    expect(() => finalizeResult(generated, research, 'standard')).toThrow(
-      'duplicated ancestry branch'
-    )
+    expect(() => finalizeResult(generated, research)).toThrow('duplicated ancestry branch')
     expect(
       generated.histories[0].ancestryGraph.branches.map((branch) =>
         branch.stages.map((stage) => stage.form)
@@ -204,7 +202,7 @@ describe('English source-defined histories', () => {
       mergePoint: { form: 'blackbird', note: 'compound' },
       postMerge: [{ stage: 'English', form: 'blackbird', note: 'bird' }],
     }
-    const finalized = finalizeResult(generated, research, 'standard')
+    const finalized = finalizeResult(generated, research)
     expect(finalized.histories).toHaveLength(1)
     expect(finalized.ancestryGraph.branches.map((branch) => branch.root)).toEqual(['black', 'bird'])
     expect(finalized.ancestryGraph.mergePoint?.form).toBe('blackbird')
@@ -215,9 +213,7 @@ describe('English source-defined histories', () => {
       form: 'blackbird',
       note: 'duplicated whole form',
     })
-    expect(() => finalizeResult(duplicate, research, 'standard')).toThrow(
-      'whole compound duplicated'
-    )
+    expect(() => finalizeResult(duplicate, research)).toThrow('whole compound duplicated')
   })
 
   test('cache validation rejects paired prose in nested histories', () => {

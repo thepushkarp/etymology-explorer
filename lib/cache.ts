@@ -622,7 +622,6 @@ export async function cacheAudio(
   const key = pronunciationKey(word, language, ipa)
   try {
     await redis.set(key, audioBase64, { ex: jitterTTL(AUDIO_TTL) })
-    console.log(`[Cache] Stored audio for "${word}"`)
   } catch (error) {
     console.error('[Cache] Audio set error:', safeError(error))
   }

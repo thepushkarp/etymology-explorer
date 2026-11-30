@@ -1,6 +1,7 @@
 import { canonicalizeWord, isValidWord } from '@/lib/validation'
 import { CONFIG } from '@/lib/config'
 import { fetchWithTimeout } from '@/lib/fetchUtils'
+import { logSourceFailure } from '@/lib/logEvents'
 import type { NgramResult } from '@/lib/types'
 
 interface NgramApiEntry {
@@ -73,7 +74,7 @@ export async function fetchNgramStatus(
       },
     }
   } catch (error) {
-    console.error('Ngram fetch failed:', error)
+    logSourceFailure('ngrams', error, { word: trimmedWord })
     return { status: 'error' }
   }
 }

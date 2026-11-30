@@ -2,7 +2,7 @@ import { sameSpelling } from './orthography'
 import type { SourceData } from './types'
 import { fetchWithTimeout } from './fetchUtils'
 import { CONFIG } from './config'
-import { safeError } from './errorUtils'
+import { logSourceFailure } from './logEvents'
 import type { LanguageCode } from './languages'
 import { SUPPORTED_LANGUAGE_CODES } from './languages'
 import { cacheSource, getCachedSource } from './sourceCache'
@@ -117,7 +117,7 @@ export async function fetchWikipedia(
     return result
   } catch (error) {
     signal?.throwIfAborted()
-    console.error('Wikipedia fetch failed for "%s":', word, safeError(error))
+    logSourceFailure('wikipedia', error, { word, language })
     throw error
   }
 }

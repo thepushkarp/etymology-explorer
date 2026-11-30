@@ -157,8 +157,7 @@ for (let run = 0; run < runs; run++) {
           histories: structuredClone(items),
           sources: [],
         } as unknown as EtymologyResult,
-        scope,
-        'streaming'
+        scope
       )
     const tryEarly = () => {
       if (early || !primary || !top.has('word') || !top.has('primaryHistoryId')) return

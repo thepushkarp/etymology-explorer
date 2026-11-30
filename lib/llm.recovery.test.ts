@@ -59,10 +59,8 @@ function fixture(text = 'Borrowed from English chat.') {
 
 test('same-spelling donors in another language require lineage before streaming', () => {
   const { context, result, corrected } = fixture()
-  expect(() => finalizeResult(result, context, 'streaming')).toThrow(
-    'source-attested ancestry is missing'
-  )
-  expect(finalizeResult(corrected, context, 'standard').ancestryGraph.branches).toHaveLength(1)
+  expect(() => finalizeResult(result, context)).toThrow('source-attested ancestry is missing')
+  expect(finalizeResult(corrected, context).ancestryGraph.branches).toHaveLength(1)
 })
 
 test('empty lineage remains valid without an affirmative whole-word ancestry account', () => {
@@ -73,7 +71,7 @@ test('empty lineage remains valid without an affirmative whole-word ancestry acc
     'Compare the component from English chat.',
   ]) {
     const { context, result } = fixture(text)
-    expect(finalizeResult(result, context, 'streaming').ancestryGraph.branches).toEqual([])
+    expect(finalizeResult(result, context).ancestryGraph.branches).toEqual([])
   }
   for (const kind of ['component', 'foreign-history', 'context', 'morphology'] as const) {
     const { context, result } = fixture()
@@ -95,7 +93,7 @@ test('empty lineage remains valid without an affirmative whole-word ancestry acc
       )
     } else if (kind === 'context') context.mainWord.sources![0].evidenceRole = 'lexical'
     else Object.values(context.lexicalGraph!.edges)[0].role = 'morphology'
-    expect(finalizeResult(result, context, 'standard').ancestryGraph.branches).toEqual([])
+    expect(finalizeResult(result, context).ancestryGraph.branches).toEqual([])
   }
 })
 
@@ -109,7 +107,7 @@ test('source-attested Japanese coinage never requires a forbidden whole-word Eng
     context.parsedChains!
   )
   const result = etymologyResult({ word: 'chat' }, context)
-  expect(finalizeResult(result, context, 'standard').ancestryGraph.branches).toEqual([])
+  expect(finalizeResult(result, context).ancestryGraph.branches).toEqual([])
   const english = etymologyResult(
     {
       word: 'chat',
@@ -119,7 +117,7 @@ test('source-attested Japanese coinage never requires a forbidden whole-word Eng
     },
     context
   )
-  expect(() => finalizeResult(english, context, 'standard')).toThrow(
+  expect(() => finalizeResult(english, context)).toThrow(
     'Japanese coinage cannot have a whole-word English ancestor'
   )
 })

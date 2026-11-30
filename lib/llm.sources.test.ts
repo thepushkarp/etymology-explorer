@@ -25,7 +25,7 @@ const ENTRY = {
 /** Scope the research's histories, then finalize a synthesis that covers each of them. */
 function finalize(context: ResearchContext): EtymologyResult {
   scopeEnglishHistories(context)
-  return finalizeResult(etymologyResult(ENTRY, context), context, 'standard')
+  return finalizeResult(etymologyResult(ENTRY, context), context)
 }
 
 function fixture(): { result: EtymologyResult; context: ResearchContext } {

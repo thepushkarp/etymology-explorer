@@ -10,6 +10,7 @@ import { extractWiktionaryLanguage, fetchWiktionaryPage } from './wiktionary'
 import { fetchWithTimeout } from './fetchUtils'
 import { proposeLookup } from './lookupFallback'
 import { safeError } from './errorUtils'
+import { logEvent } from './logEvents'
 import { levenshteinDistance } from './spellcheck'
 
 const LATIN = /^[\p{Script=Latin}\p{M}'’ -]+$/u
@@ -442,13 +443,22 @@ async function resolveLookupLanguage(
       console.warn('[Lookup] Form discovery unavailable:', safeError(error))
     }
   }
-  if (
-    !preserveExactEntry &&
-    !resolution.candidates.length &&
-    budget.attempts < CONFIG.maxTotalFetches &&
-    !preserveLatin &&
-    allowFallback
-  ) {
+  const needsFallback = !preserveExactEntry && !resolution.candidates.length && !preserveLatin
+  if (needsFallback && CONFIG.features.lookupFallback && !allowFallback)
+    logFallback({ language, input: word, outcome: 'skipped', reason: 'already_tried' })
+  else if (
+    needsFallback &&
+    CONFIG.features.lookupFallback &&
+    budget.attempts >= CONFIG.maxTotalFetches
+  )
+    logFallback({
+      language,
+      input: word,
+      outcome: 'skipped',
+      reason: 'fetch_budget_spent',
+      fetches: budget.attempts,
+    })
+  if (needsFallback && budget.attempts < CONFIG.maxTotalFetches && allowFallback) {
     const proposed = await proposeLookup(word, language, session.signal)
     fallbackAttempted = CONFIG.features.lookupFallback
     // An unverified proposal is neither an absence nor proof of uniqueness.
@@ -457,6 +467,28 @@ async function resolveLookupLanguage(
     await drain()
     if (CONFIG.features.lookupFallback && !resolution.candidates.length)
       resolution.incomplete = true
+    if (CONFIG.features.lookupFallback) {
+      // Sort each proposal into what verification made of it.
+      const verified: string[] = []
+      const rejected: string[] = []
+      const unconfirmed: string[] = []
+      for (const candidate of proposed) {
+        const target = canonicalizeWord(candidate.word)
+        const label = `${target} (${candidate.relationship})`
+        if (candidateTargets.has(target)) verified.push(label)
+        else if (unverifiedRejections.has(target)) rejected.push(label)
+        else unconfirmed.push(label)
+      }
+      logFallback({
+        language,
+        input: word,
+        outcome: verified.length ? 'verified' : proposed.length ? 'unverified' : 'empty',
+        verified,
+        rejected,
+        unconfirmed,
+        fetches: budget.attempts,
+      })
+    }
   }
   resolution.candidates.sort((a, b) =>
     compareLookupSupport(
@@ -488,4 +520,21 @@ async function resolveLookupLanguage(
     fallbackAttempted,
     terminal: resolution.selected ? terminals.get(resolution.selected.word) : undefined,
   }
+}
+
+/**
+ * One JSON line per fallback decision. `rejected` failed the relationship checks;
+ * `unconfirmed` had no dictionary entry or could not be fetched.
+ */
+function logFallback(event: {
+  language: LanguageCode
+  input: string
+  outcome: 'skipped' | 'empty' | 'unverified' | 'verified'
+  reason?: string
+  verified?: string[]
+  rejected?: string[]
+  unconfirmed?: string[]
+  fetches?: number
+}) {
+  logEvent('info', '[Lookup] Fallback', event)
 }

@@ -15,6 +15,7 @@ import {
 } from './wiktionaryEntryGroups'
 import { fetchWithTimeout } from './fetchUtils'
 import { safeError } from './errorUtils'
+import { logSourceFailure } from './logEvents'
 import { CONFIG } from './config'
 import {
   getCachedSource,
@@ -305,7 +306,7 @@ export async function fetchDictionarySection(
     return result
   } catch (error) {
     signal?.throwIfAborted()
-    console.error('Wiktionary fetch failed for "%s":', word, safeError(error))
+    logSourceFailure('wiktionary', error, { word, edition })
     throw error
   }
 }

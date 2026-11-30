@@ -1,5 +1,5 @@
 import { CONFIG } from './config'
-import { safeError } from './errorUtils'
+import { logSourceFailure } from './logEvents'
 import {
   LANGUAGES,
   SUPPORTED_LANGUAGE_CODES,
@@ -74,12 +74,7 @@ async function resolveLanguages(
       return wiktionaryPageToc(page)
     } catch (error) {
       session.signal?.throwIfAborted()
-      console.error(
-        '[Research] Language resolution failed for %s:%s:',
-        edition,
-        title,
-        safeError(error)
-      )
+      logSourceFailure('wiktionaryToc', error, { word: title, edition })
       incomplete = true
       return null
     }
@@ -158,7 +153,7 @@ async function resolveLanguages(
   for (const outcome of writtenForms) {
     if (outcome.status === 'fulfilled') redirects.push(...outcome.value)
     else {
-      console.error('[Research] Romanization redirect lookup failed:', safeError(outcome.reason))
+      logSourceFailure('romanizationRedirect', outcome.reason)
     }
   }
   const otherScripts = normalizeScriptTargets([...romanizations, ...redirects])

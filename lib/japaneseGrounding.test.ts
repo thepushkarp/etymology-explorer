@@ -114,11 +114,11 @@ test('a source-attested shortening merges at the longer expression before the qu
       mergePoint: { form: '左様ならば', note: '' },
       postMerge: [stage('Japanese', 'さようなら')],
     }
-    expect(
-      finalizeResult(result(research, graph), research, 'standard').ancestryGraph.mergePoint?.form
-    ).toBe('左様ならば')
+    expect(finalizeResult(result(research, graph), research).ancestryGraph.mergePoint?.form).toBe(
+      '左様ならば'
+    )
     const wrong = result(research, { ...graph, mergePoint: { form: 'さようなら', note: '' } })
-    expect(() => finalizeResult(wrong, research, 'standard')).toThrow('source-attested identity')
+    expect(() => finalizeResult(wrong, research)).toThrow('source-attested identity')
   }
   const rejected = extractWiktionaryEntryGroups(
     sayounara.html.replace('Shortening of earlier', 'Not a shortening of earlier'),
@@ -166,7 +166,7 @@ test('a singleton donor history contributes ordered, source-scoped continuation 
       },
     ],
   }
-  const finalized = finalizeResult(result(research, graph), research, 'standard')
+  const finalized = finalizeResult(result(research, graph), research)
   const evidence = finalized.ancestryGraph.branches[0].stages[1].evidence![0]
   expect(evidence).toMatchObject({ source: 'wiktionaryEnglish', sourceUrl: donor.url })
   expect(evidence.evidenceScopeId).toContain('continuation:Portuguese:pão')
@@ -178,10 +178,10 @@ test('a singleton donor history contributes ordered, source-scoped continuation 
   ).toBe(true)
   const moved = result(research, graph)
   moved.histories[1].ancestryGraph = structuredClone(graph)
-  expect(() => finalizeResult(moved, research, 'standard')).toThrow('another history')
+  expect(() => finalizeResult(moved, research)).toThrow('another history')
   const reversed = result(research, graph)
   reversed.histories[0].ancestryGraph.branches[0].stages.reverse()
-  expect(() => finalizeResult(reversed, research, 'standard')).toThrow('continuation')
+  expect(() => finalizeResult(reversed, research)).toThrow('continuation')
 })
 
 test('multiple donor histories and donor compounds remain independent context', async () => {
@@ -223,7 +223,7 @@ test('multiple donor histories and donor compounds remain independent context', 
 
 test('explicit wasei clipping keeps English components at the Japanese merge even without a model label', () => {
   const research = context('ja-consento')
-  expect(() => finalizeResult(result(research, { branches: [] }), research, 'standard')).toThrow(
+  expect(() => finalizeResult(result(research, { branches: [] }), research)).toThrow(
     'source-attested ancestry is missing'
   )
   const graph: AncestryGraph = {
@@ -234,7 +234,7 @@ test('explicit wasei clipping keeps English components at the Japanese merge eve
     mergePoint: { form: 'コンセントリックプラグ', note: '' },
     postMerge: [stage('Japanese', 'コンセント')],
   }
-  const finalized = finalizeResult(result(research, graph), research, 'standard')
+  const finalized = finalizeResult(result(research, graph), research)
   expect(
     finalized.ancestryGraph.branches.every((branch) => branch.stages[0].confidence === 'medium')
   ).toBe(true)
@@ -248,14 +248,13 @@ test('explicit wasei clipping keeps English components at the Japanese merge eve
   ])
   const wrongMerge = result(research, graph)
   wrongMerge.histories[0].ancestryGraph.mergePoint!.form = 'concentric plug'
-  expect(() => finalizeResult(wrongMerge, research, 'standard')).toThrow('merge')
+  expect(() => finalizeResult(wrongMerge, research)).toThrow('merge')
   expect(() =>
     finalizeResult(
       result(research, {
         branches: [{ root: 'concentric', stages: [stage('English', 'concentric')] }],
       }),
-      research,
-      'standard'
+      research
     )
   ).toThrow('attested merge')
   const compoundOnly = context('ja-denwa')
@@ -264,8 +263,7 @@ test('explicit wasei clipping keeps English components at the Japanese merge eve
       result(compoundOnly, {
         branches: [{ root: '電話', stages: [stage('Middle Chinese', '電話')] }],
       }),
-      compoundOnly,
-      'standard'
+      compoundOnly
     )
   ).toThrow('attested merge')
 })
@@ -293,8 +291,7 @@ test('a kana redirect researches the exact lemma components and retains the quer
       mergePoint: { form: '津波', note: '' },
       postMerge: [stage('Japanese', 'つなみ')],
     }),
-    research,
-    'standard'
+    research
   )
   expect(finalized.word).toBe('つなみ')
   expect(finalized.histories[0].formOf).toEqual({ word: '津波', language: 'ja' })
@@ -309,8 +306,7 @@ test('ordinary Japanese histories retain unmatched attested stages without a par
     const research = context(name)
     const finalized = finalizeResult(
       result(research, { branches: [{ root: form, stages: [stage(language, form)] }] }),
-      research,
-      'standard'
+      research
     )
     expect(finalized.ancestryGraph.branches[0].stages[0].confidence).toBe('low')
   }
@@ -326,7 +322,7 @@ test('the disputed salaryman source retains its phrase account without adopting 
     branches: [{ root: 'salaried man', stages: [stage('English', 'salaried man')] }],
   })
   value.histories[0].stratum = 'wasei-eigo'
-  const finalized = finalizeResult(value, research, 'standard')
+  const finalized = finalizeResult(value, research)
   expect(finalized.stratum).toBeUndefined()
   expect(finalized.ancestryGraph.branches[0].stages[0].confidence).toBe('medium')
   expect(
@@ -349,14 +345,14 @@ test('classification uses the etymology boundary and is absent outside Japanese'
   }
   const value = result(research, graph)
   value.histories[0].stratum = 'hybrid'
-  expect(finalizeResult(value, research, 'standard').stratum).toBeUndefined()
+  expect(finalizeResult(value, research).stratum).toBeUndefined()
   const valid = result(research, graph)
   valid.histories[0].stratum = 'wasei-kango'
-  expect(finalizeResult(valid, research, 'standard').stratum).toBe('wasei-kango')
+  expect(finalizeResult(valid, research).stratum).toBe('wasei-kango')
   const portuguese = context('pt-pao', 'pt')
   const foreign = result(portuguese, {
     branches: [{ root: 'pan', stages: [stage('Old Galician-Portuguese', 'pan')] }],
   })
   foreign.histories[0].stratum = 'gairaigo'
-  expect(finalizeResult(foreign, portuguese, 'standard').stratum).toBeUndefined()
+  expect(finalizeResult(foreign, portuguese).stratum).toBeUndefined()
 })

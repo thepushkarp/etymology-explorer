@@ -5,6 +5,7 @@ import { createOpenRouterResponse, extractOutputText, extractUsage } from './ope
 import { getRedis } from './redis'
 import { releaseLock, tryAcquireLock } from './singleflight'
 import { safeError } from './errorUtils'
+import { failureReason, logEvent } from './logEvents'
 import type { LanguageCode } from './languages'
 import type { LlmUsage } from './types'
 import { canonicalizeWord, isValidWord } from './validation'
@@ -46,7 +47,15 @@ export async function proposeLookup(
 ): Promise<LookupProposal[]> {
   if (!CONFIG.features.lookupFallback || !['ja', 'hi', 'ur', 'sa'].includes(language)) return []
   const redis = getRedis()
-  if (!redis || (await getCostMode()) !== 'normal') return []
+  if (!redis) {
+    logProposal({ language, input: word, outcome: 'skipped', reason: 'no_redis' })
+    return []
+  }
+  const costMode = await getCostMode()
+  if (costMode !== 'normal') {
+    logProposal({ language, input: word, outcome: 'skipped', reason: `cost_mode_${costMode}` })
+    return []
+  }
   const key = `lookup-proposal:v1:${language}:${canonicalizeWord(word)}`
   const read = async () => {
     try {
@@ -63,12 +72,21 @@ export async function proposeLookup(
     }
   }
   const saved = await read()
-  if (saved.success) return saved.data.candidates
+  if (saved.success) {
+    logProposal({
+      language,
+      input: word,
+      outcome: 'cached',
+      candidates: saved.data.candidates.length,
+    })
+    return saved.data.candidates
+  }
   const lockKey = `lock:${key}`
   const lock = await tryAcquireLock(lockKey)
   if (lock.status !== 'acquired')
     throw new LookupProposalUnavailable(lock.status === 'busy' ? 429 : 503)
   let usage: LlmUsage | undefined
+  const startedAt = Date.now()
   try {
     signal?.throwIfAborted()
     const late = await read()
@@ -118,6 +136,14 @@ export async function proposeLookup(
     )
     usage = extractUsage(response)
     const parsed = proposals.parse(JSON.parse(extractOutputText(response)))
+    logProposal({
+      language,
+      input: word,
+      outcome: 'model',
+      candidates: parsed.candidates.length,
+      ms: Date.now() - startedAt,
+      outputTokens: usage?.outputTokens,
+    })
     await save(parsed)
     return parsed.candidates
   } catch (error) {
@@ -125,7 +151,15 @@ export async function proposeLookup(
       usage = error.usage as LlmUsage
     signal?.throwIfAborted()
     if (error instanceof LookupProposalUnavailable) throw error
-    console.warn('[Lookup] Proposal unavailable:', safeError(error))
+    logProposal({
+      language,
+      input: word,
+      outcome: 'error',
+      reason: failureReason(error),
+      cause: safeError(error).slice(0, 200),
+      ms: Date.now() - startedAt,
+      outputTokens: usage?.outputTokens,
+    })
     // Empty, malformed and unverified outputs remain retryable, without another paid call in this minute.
     await save({ candidates: [] })
     return []
@@ -133,4 +167,18 @@ export async function proposeLookup(
     if (usage) await recordSpend(usage)
     await releaseLock(lockKey, lock.token)
   }
+}
+
+/** One line per proposal request, so production logs show whether the model ran. */
+function logProposal(event: {
+  language: LanguageCode
+  input: string
+  outcome: 'skipped' | 'cached' | 'model' | 'error'
+  reason?: string
+  cause?: string
+  candidates?: number
+  ms?: number
+  outputTokens?: number
+}) {
+  logEvent('info', '[Lookup] Proposal', event)
 }
