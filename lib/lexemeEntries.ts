@@ -134,9 +134,17 @@ export function deriveEntryContexts(
     }))
   }
   const identity = wikidataIdentities(wikidata, word, language)
+  // Every headword-bound definition is form-of markup (the form targets prove a headword was
+  // bound), so text left after removing form sections (pronunciation, anagrams) is not a
+  // lemma history of its own.
+  const formOnlyPage =
+    source.lookup?.hasIndependentEntry === false &&
+    source.lookup.targets.some((target) => target.relationship === 'form')
   // English has no Wikidata lookup, so English Wiktionary's structured form-of markup
-  // ("past participle of <link>plummet</link>") supplies its lemma/form identity.
-  if (language === 'en') {
+  // ("past participle of <link>plummet</link>") supplies its lemma/form identity. Only a
+  // form-only page qualifies: a section can mix an independent sense with a form-of sense,
+  // and splitting it would strip the independent sense from its own history.
+  if (language === 'en' && formOnlyPage) {
     for (const target of source.lookup?.targets ?? []) {
       if (
         target.relationship === 'form' &&
@@ -149,12 +157,6 @@ export function deriveEntryContexts(
         identity.formTargets.push(target.word)
     }
   }
-  // Every headword-bound definition is form-of markup (the form targets prove a headword was
-  // bound), so text left after removing form sections (pronunciation, anagrams) is not a
-  // lemma history of its own.
-  const formOnlyPage =
-    source.lookup?.hasIndependentEntry === false &&
-    source.lookup.targets.some((target) => target.relationship === 'form')
   const groups = source.entryGroups ?? []
   const contexts: ResearchEntryContext[] = []
 

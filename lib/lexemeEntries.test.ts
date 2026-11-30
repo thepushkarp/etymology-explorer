@@ -332,23 +332,15 @@ describe('English form-of identity', () => {
     expect(contexts[0].heading).toBe('Verb')
   })
 
-  test('an independent sense keeps its own lemma history beside the form', () => {
-    const contexts = deriveEntryContexts(
-      'plummeted',
-      'en',
-      'wiktionary',
-      page(
-        [
-          'plummeted simple past and past participle of plummet',
-          'plummeted fallen steeply, as prices',
-        ],
-        true
-      ),
-      null
+  test('a section mixing an independent sense with a form-of sense stays one lemma history', () => {
+    const source = page(
+      ['plummeted simple past and past participle of plummet\nfallen steeply, as prices'],
+      true
     )
-    expect(contexts.map((context) => context.entryKind)).toEqual(['lemma', 'form'])
+    const contexts = deriveEntryContexts('plummeted', 'en', 'wiktionary', source, null)
+    expect(contexts).toHaveLength(1)
+    expect(contexts[0].entryKind).toBe('lemma')
     expect(contexts[0].text).toContain('fallen steeply')
-    expect(contexts[0].text).not.toContain('past participle of plummet')
   })
 
   test('without form-of markup an English page stays a lemma', () => {
