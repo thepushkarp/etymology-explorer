@@ -5,7 +5,7 @@ import {
   getLlmUsageFromError,
   isRecoverableValidationError,
 } from '@/lib/llm'
-import { scopeEnglishHistories } from './research'
+import { scopeHistories } from './research'
 import { etymologyResult } from './testSupport/etymologyResult'
 import type { EtymologyResult, ResearchContext } from './types'
 import { toPartialResult, type PartialEtymology } from './streamReducer'
@@ -100,7 +100,7 @@ describe('modern usage evidence', () => {
         relatedResearch: [],
         totalSourcesFetched: 1,
       }
-      scopeEnglishHistories(context)
+      scopeHistories(context)
       const result = etymologyResult(
         {
           word: 'rizz',

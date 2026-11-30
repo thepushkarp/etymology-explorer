@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { fetchWiktionary } from './wiktionary'
-import { fetchEtymonline } from './etymonline'
+import { fetchEtymonlineOutcome } from './etymonline'
 import { fetchNativeWiktionary, fetchFreeDictionaryApi } from './multilingualSources'
 import { getWordSuggestions } from './wordSuggestions'
 
@@ -66,8 +66,9 @@ describe('source spelling boundaries', () => {
       new Response(
         '<h1>Origin and history of <em> <!-- -->cote<!-- --> </em></h1><section class="prose-lg">From Latin costa, 1600. &lt;form&gt; &amp;lt;</section>'
       )) as unknown as typeof fetch
-    expect(await fetchEtymonline('côte')).toBeNull()
-    expect((await fetchEtymonline('cote'))?.text).toBe('From Latin costa, 1600. <form> &lt;')
+    expect((await fetchEtymonlineOutcome('côte')).status).not.toBe('found')
+    const cote = await fetchEtymonlineOutcome('cote')
+    expect(cote.status === 'found' && cote.data.text).toBe('From Latin costa, 1600. <form> &lt;')
   })
 
   test('dictionary fallback rejects a different headword', async () => {
@@ -85,10 +86,10 @@ describe('source spelling boundaries', () => {
       terms.push(url.searchParams.get('search')!)
       return Response.json(['', ['cote', 'côte', 'co\u0302te', 'côté', '<invalid>']])
     }) as unknown as typeof fetch
-    const all = await getWordSuggestions('côte', 'fr')
+    const { suggestions: all } = await getWordSuggestions('côte', 'fr')
     expect(all.map((item) => item.word)).toEqual(['côte', 'cote', 'côté'])
     expect(terms.sort()).toEqual(['cote', 'côte'])
-    const alternatives = await getWordSuggestions('côte', 'fr', true)
+    const { suggestions: alternatives } = await getWordSuggestions('côte', 'fr', true)
     expect(alternatives.map((item) => item.word)).toEqual(['cote', 'côté'])
   })
 })

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { finalizeResult } from './llm'
-import { scopeEnglishHistories } from './research'
+import { scopeHistories } from './research'
 import { etymologyResult } from './testSupport/etymologyResult'
 import { EtymologyResultSchema } from './schemas/etymology'
 import { SOURCE_PROVIDER_IDS, sourceFamily, type SourceProviderId } from './sourceProviders'
@@ -24,7 +24,7 @@ const ENTRY = {
 
 /** Scope the research's histories, then finalize a synthesis that covers each of them. */
 function finalize(context: ResearchContext): EtymologyResult {
-  scopeEnglishHistories(context)
+  scopeHistories(context)
   return finalizeResult(etymologyResult(ENTRY, context), context)
 }
 

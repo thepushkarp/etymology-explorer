@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { historyChoices, historyEntry } from './resultHistories'
+import { historyChoice, historyEntry } from './resultHistories'
 import type { EtymologyResult, LexicalHistory, UsageExample } from './types'
 
 function history(id: string, examples: UsageExample[]): LexicalHistory {
@@ -96,9 +96,9 @@ describe('historyEntry', () => {
   })
 })
 
-describe('historyChoices', () => {
+describe('historyChoice', () => {
   test('lists every history with its parts of speech', () => {
-    expect(historyChoices(RESULT)).toEqual([
+    expect(RESULT.histories.map((h) => historyChoice(h, RESULT.word))).toEqual([
       {
         id: 'river',
         label: 'river sense',

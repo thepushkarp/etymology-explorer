@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { getWordSuggestions, type SuggestionCacheRedis } from './wordSuggestions'
 
+const suggest = async (...args: Parameters<typeof getWordSuggestions>) =>
+  (await getWordSuggestions(...args)).suggestions
+
 const originalFetch = globalThis.fetch
 afterEach(() => {
   globalThis.fetch = originalFetch
@@ -34,19 +37,17 @@ function cache() {
 describe('Wiktionary autocomplete', () => {
   test('offers attested affix spellings ahead of longer vocabulary prefixes', async () => {
     provider(['pan', 'pancake', 'pan-'])
-    const suggestions = await getWordSuggestions('pan', 'en', false, undefined, null)
+    const suggestions = await suggest('pan', 'en', false, undefined, null)
     expect(suggestions.slice(0, 2).map(({ word }) => word)).toEqual(['pan', 'pan-'])
     provider(['pan', 'pancake'])
     expect(
-      (await getWordSuggestions('pan', 'en', false, undefined, null)).some(
-        ({ word }) => word === 'pan-'
-      )
+      (await suggest('pan', 'en', false, undefined, null)).some(({ word }) => word === 'pan-')
     ).toBe(false)
   })
   test('Auto and English search English Wiktionary across scripts without GRE typo noise', async () => {
     const requests = provider(['津波', '津浪', '<invalid>', '津波'])
     for (const language of [undefined, 'en'] as const) {
-      expect(await getWordSuggestions('津波', language, false, undefined, null)).toEqual([
+      expect(await suggest('津波', language, false, undefined, null)).toEqual([
         { word: '津波', distance: 0 },
         { word: '津浪', distance: 1 },
       ])
@@ -59,24 +60,24 @@ describe('Wiktionary autocomplete', () => {
 
   test('GRE prefixes rank before remote words; remote prefixes rank before GRE typo fill', async () => {
     provider(['absolute', 'abacus'])
-    const suggestions = await getWordSuggestions('abs', undefined, false, undefined, null)
+    const suggestions = await suggest('abs', undefined, false, undefined, null)
     expect(suggestions[0].word.startsWith('abs')).toBe(true)
     expect(suggestions.findIndex(({ word }) => word === 'abacus')).toBeGreaterThan(0)
 
     provider(['tsunami'])
-    const expanded = await getWordSuggestions('tsun', 'en', false, undefined, null)
+    const expanded = await suggest('tsun', 'en', false, undefined, null)
     expect(expanded[0].word).toBe('tsunami')
   })
 
   test('preserves non-Latin vowel marks in the provider prefix', async () => {
     const requests = provider(['पानी'])
-    await getWordSuggestions('पानी', undefined, false, undefined, null)
+    await suggest('पानी', undefined, false, undefined, null)
     expect(requests.map((url) => url.searchParams.get('search'))).toEqual(['पानी'])
   })
 
   test('explicit language uses its native edition and keeps accent alternatives distinct', async () => {
     const requests = provider(['cote', 'côte', 'co\u0302te', 'côté'])
-    expect(await getWordSuggestions('côte', 'fr', false, undefined, null)).toEqual([
+    expect(await suggest('côte', 'fr', false, undefined, null)).toEqual([
       { word: 'côte', distance: 0 },
       { word: 'cote', distance: 1 },
       { word: 'côté', distance: 1 },
@@ -88,7 +89,7 @@ describe('Wiktionary autocomplete', () => {
   test('ignores invalid and single-character input without a provider request', async () => {
     const requests = provider([])
     for (const query of ['a', '津', '<invalid>', 'ca\nfe']) {
-      expect(await getWordSuggestions(query, undefined, false, undefined, null)).toEqual([])
+      expect(await suggest(query, undefined, false, undefined, null)).toEqual([])
     }
     expect(requests).toHaveLength(0)
   })
@@ -96,14 +97,14 @@ describe('Wiktionary autocomplete', () => {
   test('caches canonical prefixes for a day without crossing language or Auto scopes', async () => {
     const { client, writes } = cache()
     const requests = provider(['café'])
-    await getWordSuggestions('CAFE\u0301', 'fr', false, undefined, client)
+    await suggest('CAFE\u0301', 'fr', false, undefined, client)
     const requestCount = requests.length
-    expect(await getWordSuggestions('café', 'fr', false, undefined, client)).toEqual([
+    expect(await suggest('café', 'fr', false, undefined, client)).toEqual([
       { word: 'café', distance: 0 },
     ])
     expect(requests).toHaveLength(requestCount)
-    await getWordSuggestions('café', undefined, false, undefined, client)
-    await getWordSuggestions('café', 'en', false, undefined, client)
+    await suggest('café', undefined, false, undefined, client)
+    await suggest('café', 'en', false, undefined, client)
     expect(writes).toEqual([
       { key: 'suggest:v2:fr:café', ttl: 86400 },
       { key: 'suggest:v2:auto:café', ttl: 86400 },
@@ -114,15 +115,15 @@ describe('Wiktionary autocomplete', () => {
   test('cached autocomplete cannot suppress alternative-only lookups', async () => {
     const { client, writes } = cache()
     provider(['côte', 'cote'])
-    await getWordSuggestions('côte', 'fr', false, undefined, client)
-    const alternatives = await getWordSuggestions('côte', 'fr', true, undefined, client)
+    await suggest('côte', 'fr', false, undefined, client)
+    const alternatives = await suggest('côte', 'fr', true, undefined, client)
     expect(alternatives.map(({ word }) => word)).toEqual(['cote'])
     expect(writes).toHaveLength(1)
   })
 
   test('English typo recovery keeps its local wordlist without fetching autocomplete', async () => {
     const requests = provider(['unused'])
-    const suggestions = await getWordSuggestions('aberrnt', 'en', true, undefined, null)
+    const suggestions = await suggest('aberrnt', 'en', true, undefined, null)
     expect(suggestions.some(({ word }) => word === 'aberrant')).toBe(true)
     expect(requests).toHaveLength(0)
   })
@@ -131,7 +132,7 @@ describe('Wiktionary autocomplete', () => {
     const { client, values } = cache()
     values.set('suggest:v2:fr:café', [{ word: '<invalid>', distance: 0 }])
     const requests = provider(['café'])
-    expect(await getWordSuggestions('café', 'fr', false, undefined, client)).toEqual([
+    expect(await suggest('café', 'fr', false, undefined, client)).toEqual([
       { word: 'café', distance: 0 },
     ])
     expect(requests).toHaveLength(2)
@@ -149,16 +150,16 @@ describe('Wiktionary autocomplete', () => {
         },
       }
       provider(['津波'])
-      expect(await getWordSuggestions('津波', undefined, false, undefined, unavailable)).toEqual([
+      expect(await suggest('津波', undefined, false, undefined, unavailable)).toEqual([
         { word: '津波', distance: 0 },
       ])
 
       const { client, writes } = cache()
       globalThis.fetch = (async () => new Response('', { status: 503 })) as unknown as typeof fetch
-      expect(await getWordSuggestions('津波', undefined, false, undefined, client)).toEqual([])
+      expect(await suggest('津波', undefined, false, undefined, client)).toEqual([])
       expect(writes).toHaveLength(0)
       provider(['津波'])
-      expect(await getWordSuggestions('津波', undefined, false, undefined, client)).toHaveLength(1)
+      expect(await suggest('津波', undefined, false, undefined, client)).toHaveLength(1)
       expect(writes).toHaveLength(1)
     } finally {
       errors.mockRestore()
@@ -172,9 +173,7 @@ describe('Wiktionary autocomplete', () => {
       controller.abort()
       throw controller.signal.reason
     }) as unknown as typeof fetch
-    await expect(
-      getWordSuggestions('津波', undefined, false, controller.signal, client)
-    ).rejects.toThrow()
+    await expect(suggest('津波', undefined, false, controller.signal, client)).rejects.toThrow()
     expect(writes).toHaveLength(0)
   })
 })

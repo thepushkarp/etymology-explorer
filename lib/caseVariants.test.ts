@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { extractWiktionaryLanguage } from './wiktionary'
-import { scopeEnglishHistories } from './research'
+import { scopeHistories } from './research'
 import { finalizeResult } from './llm'
 import { etymologyResult } from './testSupport/etymologyResult'
 import { entryNavigation } from './entryNavigation'
@@ -53,7 +53,7 @@ function research(lower: Section[], upper: Section[]) {
     relatedResearch: [],
     totalSourcesFetched: 0,
   }
-  scopeEnglishHistories(context)
+  scopeHistories(context)
   return finalizeResult(
     etymologyResult({ word: 'macarena', definition: 'Meaning' }, context),
     context

@@ -43,13 +43,6 @@ export function pronunciationSegments(value: string): PronunciationSegment[] {
   return [{ text: value, ...(single ? { ipa: single } : {}) }]
 }
 
-export function pronunciationReadings(value: string): string[] {
-  const readings = pronunciationSegments(value)
-    .map((segment) => segment.ipa)
-    .filter((ipa): ipa is string => Boolean(ipa))
-  return [...new Set(readings)]
-}
-
 /** Language and spelling remain part of speech identity even when IPA is shared. */
 export function pronunciationKey(word: string, language: LanguageCode, ipa?: string): string {
   return `audio:v${PRONUNCIATION_REVISION}:${language}:${encodeURIComponent(canonicalizeWord(word))}:${encodeURIComponent(ipa ?? 'word')}`

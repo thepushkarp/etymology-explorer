@@ -245,5 +245,3 @@ export function createExaSession(options: ExaSessionOptions) {
     },
   }
 }
-
-export type ExaSession = ReturnType<typeof createExaSession>

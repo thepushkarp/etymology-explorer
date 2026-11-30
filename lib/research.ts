@@ -282,7 +282,7 @@ function entryChains(entry: ResearchEntryContext, word: string): ParsedEtymChain
 }
 
 /** Source-local groups define histories; other publishers remain independent context. */
-function scopeHistories(context: ResearchContext): void {
+export function scopeHistories(context: ResearchContext): void {
   const language = context.language ?? 'en'
   const word = context.mainWord.word
   const sources = mainSourceRecords(context.mainWord)
@@ -456,10 +456,6 @@ function scopeHistories(context: ResearchContext): void {
     context.entryContexts,
     context.parsedChains
   )
-}
-
-export function scopeEnglishHistories(context: ResearchContext): void {
-  scopeHistories(context)
 }
 
 /** Components describe their own lexemes, never attest the phrase's history. */

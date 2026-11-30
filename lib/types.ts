@@ -496,14 +496,6 @@ export interface ResearchEntryContext {
 }
 
 /**
- * Raw data fetched from external sources before LLM synthesis
- */
-export interface RawSourceData {
-  etymonline?: SourceData | null
-  wiktionary?: SourceData | null
-}
-
-/**
  * Research data for a single root
  */
 export interface RootResearchData {

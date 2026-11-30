@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { fetchSelectedWiktionaryLanguage } from './wiktionary'
 import { extractWiktionaryVariants, type WiktionaryTocSection } from './wiktionaryEntryGroups'
-import { fetchEtymonline } from './etymonline'
-import { fetchIncelsWiki } from './incelsWiki'
+import { fetchEtymonlineOutcome } from './etymonline'
+import { fetchIncelsWikiOutcome } from './incelsWiki'
+import type { SourceFetchOutcome } from './types'
+
+const found = (outcome: SourceFetchOutcome) => (outcome.status === 'found' ? outcome.data : null)
 import { fetchEnglishWiktionaryLanguage, fetchFreeDictionaryApi } from './multilingualSources'
 
 const originalFetch = globalThis.fetch
@@ -131,7 +134,7 @@ describe('complete admitted source retention', () => {
         '<h1><em>red herring</em></h1><section class="prose-lg">1590 from Old English BEGIN</section><section class="prose-lg"><div><div>Latin MIDDLE</div></div><div>TAIL</div></section>'
       )
     }) as unknown as typeof fetch
-    const result = await fetchEtymonline('red herring')
+    const result = found(await fetchEtymonlineOutcome('red herring'))
     expect(requested).toEndWith('/red%20herring')
     expect(result?.text).toContain('BEGIN')
     expect(result?.text).toContain('TAIL')
@@ -143,6 +146,6 @@ describe('complete admitted source retention', () => {
         pages: { 1: { title: 'phrase', extract: 'BEGIN ' + 'context '.repeat(500) + ' TAIL' } },
       },
     })
-    expect((await fetchIncelsWiki('phrase'))?.text).toContain('TAIL')
+    expect(found(await fetchIncelsWikiOutcome('phrase'))?.text).toContain('TAIL')
   })
 })

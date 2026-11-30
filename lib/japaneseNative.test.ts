@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import fixtures from './__fixtures__/japanese/native.json'
 import { extractWiktionaryLanguage } from './wiktionary'
 import { deriveEntryContexts } from './lexemeEntries'
-import { ancestorCandidates, scopeEnglishHistories } from './research'
+import { ancestorCandidates, scopeHistories } from './research'
 import { japaneseEtymologyRelations } from './japaneseEtymology'
 import type { WiktionaryPage } from './wiktionary'
 import type { ResearchContext } from './types'
@@ -100,7 +100,7 @@ test('a native etymology yields scoped ancestor research without parsing transla
     relatedResearch: [],
     totalSourcesFetched: 0,
   }
-  scopeEnglishHistories(context)
+  scopeHistories(context)
   expect(context.entryContexts).toHaveLength(1)
   expect(context.parsedChains).toHaveLength(1)
   expect(context.parsedChains![0]).toMatchObject({
