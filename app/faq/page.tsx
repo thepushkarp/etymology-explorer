@@ -3,6 +3,7 @@ import { faqs } from '@/data/faq'
 import { PageFrame } from '@/components/PageFrame'
 import { FaqAccordion } from '@/components/FaqAccordion'
 import { FaqSchema } from '@/components/FaqSchema'
+import { MerriamWebsterLogo } from '@/components/SourceIcon'
 
 export const metadata: Metadata = {
   title: 'Frequently Asked Questions',
@@ -31,26 +32,7 @@ export default function FaqPage() {
           <h2 className="label mb-6">Sources &amp; attributions</h2>
           <div className="space-y-5 text-sm leading-relaxed text-muted">
             <div className="flex items-start gap-4">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src="/source-icons/merriam-webster-light.png"
-                alt="Merriam-Webster logo"
-                width={50}
-                height={50}
-                loading="lazy"
-                decoding="async"
-                className="size-[50px] shrink-0 object-contain dark:hidden"
-              />
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src="/source-icons/merriam-webster-dark.png"
-                alt="Merriam-Webster logo"
-                width={50}
-                height={50}
-                loading="lazy"
-                decoding="async"
-                className="hidden size-[50px] shrink-0 object-contain dark:block"
-              />
+              <MerriamWebsterLogo />
               <p>
                 English etymologies, first-known-use dates, and definitions include material from{' '}
                 <a
