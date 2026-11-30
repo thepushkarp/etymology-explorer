@@ -5,6 +5,7 @@ import { canonicalizeWord } from './orthography'
 import { SourceFetchBudgetExceeded } from './sourceFetchBudget'
 import type { SpecialistSourceResult } from './specialistSources'
 import type { WiktionaryEntryGroup } from './wiktionaryEntryGroups'
+import { SOURCE_USER_AGENT } from './sourceUserAgent'
 
 export const MERRIAM_WEBSTER_LICENSE =
   "Merriam-Webster's Collegiate® Dictionary (Merriam-Webster Inc.)"
@@ -267,7 +268,7 @@ export async function fetchMerriamWebster(
 
   const response = await fetchWithTimeout(
     apiUrl,
-    { headers: { 'User-Agent': 'EtymologyExplorer/1.0 (educational project)' } },
+    { headers: { 'User-Agent': SOURCE_USER_AGENT } },
     CONFIG.timeouts.source,
     signal
   )

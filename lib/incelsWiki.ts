@@ -4,6 +4,7 @@ import { CONFIG } from './config'
 import { cacheSource, getCachedSource } from './sourceCache'
 import { sourceFailure, sourceHttpFailure } from './sourceOutcome'
 import type { SourceData, SourceFetchOutcome } from './types'
+import { SOURCE_USER_AGENT } from './sourceUserAgent'
 
 const INCELS_WIKI_API = 'https://incels.wiki/api.php'
 const MIN_EXTRACT_CHARS = 40
@@ -74,7 +75,7 @@ export async function fetchIncelsWikiOutcome(
   try {
     const response = await fetchWithTimeout(
       url,
-      { headers: { 'User-Agent': 'EtymologyExplorer/1.0 (educational project)' } },
+      { headers: { 'User-Agent': SOURCE_USER_AGENT } },
       CONFIG.timeouts.source,
       signal
     )

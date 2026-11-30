@@ -27,6 +27,8 @@ Japanese strata (`wago`, `kango`, `gairaigo`, `wasei-eigo`, `wasei-kango`, `hybr
 
 Every application source HTTP attempt shares one entry budget: 64 attempts for the first language in Auto, or 32 with an explicit hint, plus 16 for each extra resolved language, capped at 96. Language resolution is limited to the first 32 attempts and its attempts count toward the final ceiling. Primary fetches, fallback attempts, Wikidata detail requests, enrichment, and Exa API calls all count. Exa's internal crawling is outside that application counter. Source-cache hits consume no HTTP budget; LLM calls are separate from this source budget.
 
+A source HTTP 429 also starts a shared per-origin cooldown (`lib/sourceHostCooldown.ts`, Redis `src-cooldown:v1:<origin>`) for the response's Retry-After window, clamped to 1–120 seconds with a 15-second default. Requests to that origin inside the window get a synthetic 429 without a network attempt or budget slot; Redis errors fail open, and the cooldown is off without Redis. Every source request carries `SOURCE_USER_AGENT` (`lib/sourceUserAgent.ts`) unless the caller sets its own, as Wikimedia's User-Agent policy asks.
+
 **Live**: https://etymex.com
 
 ## Commands
@@ -120,7 +122,7 @@ The app operates in **public mode** with server-side cost controls (added in PR 
 - **`lib/config.ts`** - Centralized configuration:
   - Per-IP rate caps: etymology 20/min + 200/day, pronunciation 20/min, general 60/min
   - USD monthly limit: $10/month (conservative fallback-chain pricing in `costTracking` when OpenRouter omits provider-reported cost)
-  - Timeouts: source fetches 5s, synthesis LLM 90s, root-extraction LLM 15s, TTS 15s
+  - Timeouts: source fetches 5s, synthesis LLM 90s, root-extraction and lookup-fallback LLM 30s (synthesis, root extraction and lookup fallback each cap max_output_tokens at 10k, because hidden reasoning counts against it), TTS 15s
   - Word/phrase validation: maximum 120 canonical characters; Unicode letters/marks, spaces, apostrophes, and hyphens
   - Source HTTP budget: min(96, base + 16 × (resolved languages − 1)), where base is 64 in Auto and 32 with an explicit hint. Counts actual attempts including resolution, primary, fallback, and enrichment requests; no source-text clipping
   - Rate limits, singleflight settings, feature flags
@@ -296,10 +298,9 @@ spaces within phrases. Dictionary-linked destinations deferred by source failure
 separately as `lookupResolution.sourceListed` in JSON and SSE. They are labelled unchecked links,
 never canonical identities, alias proofs, or durable entry offers; only explicit navigation may
 start their lookup. Truncation always prevents automatic selection.
-The optional `lib/lookupFallback.ts` proposal call requires `APP_CHANNEL=beta` and
-`LOOKUP_FALLBACK_ENABLED=true`, with one 15-second, 768-token call, existing spend accounting,
-and a normalized input/language lock released before the canonical word lock. Production stays
-disabled pending live evaluation. Model-only romanization discoveries remain selectable suggestions even when their reading is verified; a model cannot prove uniqueness. Busy proposal locks return retryable 429 responses, and unavailable proposal storage returns 503, with Retry-After guidance. No lookup proposals run from autocomplete or cache-only pages.
+The optional `lib/lookupFallback.ts` proposal call requires `LOOKUP_FALLBACK_ENABLED=true` on any
+channel, with one 30-second, 10k-token call, existing spend accounting,
+and a normalized input/language lock released before the canonical word lock. Model-only romanization discoveries remain selectable suggestions even when their reading is verified; a model cannot prove uniqueness. Busy proposal locks return retryable 429 responses, and unavailable proposal storage returns 503, with Retry-After guidance. No lookup proposals run from autocomplete or cache-only pages.
 
 ONCOJ is an Old Japanese historical provider backed by pinned lexical annotation XML. Rebuild
 `data/oncoj-index.json` with `python3 scripts/build-oncoj-index.py`. Retain complete matched

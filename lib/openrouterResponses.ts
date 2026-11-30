@@ -186,6 +186,9 @@ export function buildSynthesisRequest(input: string, model?: string): OpenRouter
 export function buildRootExtractionRequest(input: string): OpenRouterRequest {
   return buildRequest(
     input,
+    // Low-effort reasoning is billed against max_output_tokens even when its
+    // trace is excluded, so the old 100-token cap sometimes ran out before the
+    // roots JSON was written (status=incomplete, max_output_tokens).
     CONFIG.rootExtractionMaxTokens,
     {
       type: 'json_schema',

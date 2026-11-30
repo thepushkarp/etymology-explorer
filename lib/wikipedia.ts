@@ -6,6 +6,7 @@ import { safeError } from './errorUtils'
 import type { LanguageCode } from './languages'
 import { SUPPORTED_LANGUAGE_CODES } from './languages'
 import { cacheSource, getCachedSource } from './sourceCache'
+import { SOURCE_USER_AGENT } from './sourceUserAgent'
 
 type WikipediaSource = SourceData & {
   requestedWord: string
@@ -41,7 +42,7 @@ export async function fetchWikipedia(
     })
     const response = await fetchWithTimeout(
       `${origin}/w/api.php?${params}`,
-      { headers: { 'User-Agent': 'EtymologyExplorer/1.0' } },
+      { headers: { 'User-Agent': SOURCE_USER_AGENT } },
       CONFIG.timeouts.source,
       signal
     )
