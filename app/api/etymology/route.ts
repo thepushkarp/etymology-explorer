@@ -596,6 +596,9 @@ export async function GET(request: NextRequest) {
             try {
               const synthesis = await synthesizeFromResearch(research, {
                 signal: request.signal,
+                // The budget may have been crossed by concurrent lookups since
+                // the request started; don't pay for a retry past it.
+                allowRetry: async () => (await getCostMode()) !== 'cache_only',
                 onEarlyPronunciation: (pronunciation) =>
                   scheduleAudioPrewarm(language, pronunciation),
                 ...(progress

@@ -368,6 +368,70 @@ export function extractUsage(response: OpenRouterResponseLike): LlmUsage {
   }
 }
 
+/**
+ * Rough token count for spend accounting when the provider reports none.
+ * UTF-8 bytes / 3 deliberately over-counts (English prose averages about four
+ * bytes per token) so the monthly budget guard errs toward stopping early.
+ */
+function estimateTokens(text: string): number {
+  return Math.ceil(new TextEncoder().encode(text).length / 3)
+}
+
+function hasReportedUsage(usage: OpenRouterUsage | null | undefined): boolean {
+  if (!usage) return false
+  return (
+    (typeof usage.cost === 'number' && Number.isFinite(usage.cost)) ||
+    (usage.input_tokens ?? 0) > 0 ||
+    (usage.output_tokens ?? 0) > 0
+  )
+}
+
+function estimatedUsage(request: OpenRouterRequest, outputText: string): OpenRouterUsage {
+  return {
+    input_tokens: estimateTokens(JSON.stringify(request)),
+    output_tokens: estimateTokens(outputText),
+  }
+}
+
+/**
+ * Providers occasionally omit the usage block. Without a fallback the call is
+ * recorded as $0 and never counts toward the budget, so substitute an estimate.
+ */
+function withUsageFallback(
+  response: OpenRouterResponseLike,
+  request: OpenRouterRequest,
+  outputText: string
+): OpenRouterResponseLike {
+  if (hasReportedUsage(response.usage)) return response
+  return { ...response, usage: { ...response.usage, ...estimatedUsage(request, outputText) } }
+}
+
+/**
+ * A stream that fails after the request was accepted (timeout, abort, bad
+ * event JSON, provider error event) was still billed. Attach an estimate when
+ * the error carries no reported usage so callers can record the spend.
+ */
+function withEstimatedErrorUsage(
+  error: unknown,
+  request: OpenRouterRequest,
+  outputText: string
+): unknown {
+  if (!error || typeof error !== 'object') return error
+  const existing = (error as { usage?: unknown }).usage
+  const reported =
+    existing &&
+    typeof existing === 'object' &&
+    hasReportedUsage({
+      input_tokens: (existing as LlmUsage).inputTokens,
+      output_tokens: (existing as LlmUsage).outputTokens,
+      cost: (existing as LlmUsage).costUSD,
+    })
+  if (reported) return error
+  return Object.assign(error, {
+    usage: extractUsage({ usage: estimatedUsage(request, outputText) }),
+  })
+}
+
 function extractErrorMessage(payload: unknown, status: number): string {
   const prefix = `${status}`
 
@@ -474,8 +538,9 @@ async function postResponses(body: object, timeoutMs: number, signal?: AbortSign
 /**
  * Extract the LLM usage attached to an LLM call error, if any. Errors thrown
  * AFTER the model ran (malformed output, post-processing schema failures)
- * carry the billed usage so callers can still record the spend; transport
- * errors (timeouts, aborts) carry none.
+ * carry the billed usage so callers can still record the spend. A stream that
+ * fails mid-response carries an estimate; errors before the provider accepted
+ * the request carry none.
  */
 export function getLlmUsageFromError(error: unknown): LlmUsage | undefined {
   if (!error || typeof error !== 'object' || !('usage' in error)) {
@@ -524,7 +589,11 @@ export async function createOpenRouterResponse(
     throw Object.assign(new Error(payload.error.message), { usage: extractUsage(payload) })
   }
 
-  return payload
+  return withUsageFallback(
+    payload,
+    request,
+    payload.output_text ?? JSON.stringify(payload.output ?? '')
+  )
 }
 
 function parseSseDataBlocks(chunk: string): string[] {
@@ -568,52 +637,56 @@ export async function streamOpenRouterResponse(
   let finalResponse: OpenRouterResponseLike | null = null
   const idleLimitMs = Math.min(timeoutMs, 60_000)
 
-  while (true) {
-    const { done, value } = await read(reader.read(), Math.min(remainingMs(), idleLimitMs), () =>
-      reader.cancel()
-    )
-    buffer += decoder.decode(value, { stream: !done })
+  try {
+    while (true) {
+      const { done, value } = await read(reader.read(), Math.min(remainingMs(), idleLimitMs), () =>
+        reader.cancel()
+      )
+      buffer += decoder.decode(value, { stream: !done })
 
-    const boundary = buffer.lastIndexOf('\n\n')
-    if (boundary !== -1) {
-      const complete = buffer.slice(0, boundary)
-      buffer = buffer.slice(boundary + 2)
+      const boundary = buffer.lastIndexOf('\n\n')
+      if (boundary !== -1) {
+        const complete = buffer.slice(0, boundary)
+        buffer = buffer.slice(boundary + 2)
 
-      for (const data of parseSseDataBlocks(complete)) {
-        if (data === '[DONE]') {
-          continue
-        }
+        for (const data of parseSseDataBlocks(complete)) {
+          if (data === '[DONE]') {
+            continue
+          }
 
-        const event = JSON.parse(data) as OpenRouterStreamEvent
-        const reduced = reduceStreamEvent(
-          {
-            fullText,
-            finalResponse,
-          },
-          event
-        )
+          const event = JSON.parse(data) as OpenRouterStreamEvent
+          const reduced = reduceStreamEvent(
+            {
+              fullText,
+              finalResponse,
+            },
+            event
+          )
 
-        fullText = reduced.fullText
-        finalResponse = reduced.finalResponse
+          fullText = reduced.fullText
+          finalResponse = reduced.finalResponse
 
-        if (reduced.emittedText.length > 0) {
-          onText(reduced.emittedText)
+          if (reduced.emittedText.length > 0) {
+            onText(reduced.emittedText)
+          }
         }
       }
-    }
 
-    if (done || finalResponse) {
-      if (!done) void reader.cancel().catch(() => {})
-      break
+      if (done || finalResponse) {
+        if (!done) void reader.cancel().catch(() => {})
+        break
+      }
     }
+  } catch (error) {
+    throw withEstimatedErrorUsage(error, request, fullText)
   }
 
   if (finalResponse) {
-    return finalResponse
+    return withUsageFallback(finalResponse, request, finalResponse.output_text ?? fullText)
   }
 
   if (fullText.length > 0) {
-    return { output_text: fullText, usage: null }
+    return withUsageFallback({ output_text: fullText }, request, fullText)
   }
 
   throw new Error('OpenRouter streaming completed without output text')

@@ -221,6 +221,35 @@ test.each([
   }
 })
 
+test('a declined retry check stops synthesis after the first billed attempt', async () => {
+  const { context } = fixture()
+  const savedFetch = globalThis.fetch
+  const savedKey = process.env.OPENROUTER_API_KEY
+  process.env.OPENROUTER_API_KEY = savedKey ?? 'test-key'
+  let calls = 0
+  let checks = 0
+  globalThis.fetch = (async () => {
+    calls++
+    return Response.json({ error: { message: 'Provider unavailable' } }, { status: 503 })
+  }) as unknown as typeof fetch
+  try {
+    await expect(
+      synthesizeFromResearch(context, {
+        allowRetry: async () => {
+          checks++
+          return false
+        },
+      })
+    ).rejects.toThrow('Provider unavailable')
+    expect(calls).toBe(1)
+    expect(checks).toBe(1)
+  } finally {
+    globalThis.fetch = savedFetch
+    if (savedKey === undefined) delete process.env.OPENROUTER_API_KEY
+    else process.env.OPENROUTER_API_KEY = savedKey
+  }
+})
+
 test('caller cancellation during a failed model attempt prevents retry', async () => {
   const { context } = fixture()
   const savedFetch = globalThis.fetch

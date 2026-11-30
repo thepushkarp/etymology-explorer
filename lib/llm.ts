@@ -380,6 +380,12 @@ interface SynthesisOptions {
   onSection?: (section: string, data: unknown) => void
   /** Fires as soon as histories[0].pronunciation streams in (before lore/ancestry complete). */
   onEarlyPronunciation?: (pronunciation: string) => void
+  /**
+   * Checked before a retry attempt. Returning false fails the synthesis with
+   * the first attempt's error instead of paying for another call, for example
+   * once the monthly budget has been reached.
+   */
+  allowRetry?: () => Promise<boolean>
 }
 
 type LlmCallOptions = SynthesisOptions & {
@@ -452,7 +458,12 @@ async function callLlm(
       throw error // caller-initiated cancellation, not a timeout
     }
     if (isAbortLikeError(error)) {
-      throw new Error(timeoutErrorMessage(CONFIG.timeouts.llm))
+      // Keep the billed usage the transport attached; the timeout still cost money.
+      const usage = getLlmUsageFromError(error)
+      throw Object.assign(
+        new Error(timeoutErrorMessage(CONFIG.timeouts.llm)),
+        usage ? { usage } : {}
+      )
     }
     if (error instanceof SyntaxError) {
       throw new MalformedModelOutputError(
@@ -1377,7 +1388,8 @@ export async function synthesizeFromResearch(
       if (
         attempt < maxAttempts - 1 &&
         !options?.signal?.aborted &&
-        (validation || malformed || retryTransport)
+        (validation || malformed || retryTransport) &&
+        (await (options?.allowRetry?.() ?? true))
       ) {
         if (validation || malformed) {
           const diagnostic = malformed

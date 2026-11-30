@@ -13,6 +13,7 @@ plain-text bullet under a `###` group. `Unreleased` appears only in beta builds.
 - Stop lookups of inflected words such as plummeted from failing when the model labels a word's form differently from its sources; the sources' labels now win.
 - Trace inflected words such as dwindled through their base word: they are labeled from Wiktionary's form-of markup and now show the base word's sourced origin, instead of being treated as words with no recorded origin.
 - Stop inflected words in other languages, such as Portuguese cantaram, from showing an empty extra entry before their real one.
+- Count every model call against the monthly budget, including timed-out calls and responses that arrive without usage figures, and skip a synthesis retry once the budget is reached.
 
 ## [0.2.4] - 2026-11-30
 
