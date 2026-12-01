@@ -428,3 +428,71 @@ test('streamOpenRouterResponse bounds stalled HTTP error bodies by the deadline'
     else process.env.OPENROUTER_API_KEY = savedKey
   }
 })
+
+async function withStreamingFetch(body: ReadableStream | string, run: () => Promise<void>) {
+  const savedFetch = globalThis.fetch
+  const savedKey = process.env.OPENROUTER_API_KEY
+  process.env.OPENROUTER_API_KEY = savedKey ?? 'test-key'
+  globalThis.fetch = (async () =>
+    new Response(body, {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    })) as unknown as typeof fetch
+  try {
+    await run()
+  } finally {
+    globalThis.fetch = savedFetch
+    if (savedKey === undefined) delete process.env.OPENROUTER_API_KEY
+    else process.env.OPENROUTER_API_KEY = savedKey
+  }
+}
+
+test('streamed responses without a usage block report an estimate instead of $0', async () => {
+  const { streamOpenRouterResponse } = await import('./openrouterResponses')
+  const completedWithoutUsage =
+    `data: ${JSON.stringify({ type: 'response.output_text.delta', delta: '{"ok":true}' })}\n\n` +
+    `data: ${JSON.stringify({ type: 'response.completed', response: { output_text: '{"ok":true}' } })}\n\n`
+  const closedWithoutCompletion = `data: ${JSON.stringify({
+    type: 'response.output_text.delta',
+    delta: '{"ok":true}',
+  })}\n\n`
+
+  for (const body of [completedWithoutUsage, closedWithoutCompletion]) {
+    await withStreamingFetch(body, async () => {
+      const result = await streamOpenRouterResponse(
+        buildSynthesisRequest('complete evidence'),
+        () => {}
+      )
+      const usage = extractUsage(result)
+      expect(usage.inputTokens).toBeGreaterThan(0)
+      expect(usage.outputTokens).toBeGreaterThan(0)
+      expect(usage.costUSD).toBeUndefined()
+    })
+  }
+})
+
+test('a stream that stalls after partial output carries estimated usage on the error', async () => {
+  const { streamOpenRouterResponse, getLlmUsageFromError } = await import('./openrouterResponses')
+  const stalled = new ReadableStream({
+    start(controller) {
+      controller.enqueue(
+        new TextEncoder().encode(
+          `data: ${JSON.stringify({ type: 'response.output_text.delta', delta: '{"word":"chat"' })}\n\n`
+        )
+      )
+      // Never closes: the transport deadline has to end the read.
+    },
+  })
+
+  await withStreamingFetch(stalled, async () => {
+    let caught: unknown
+    try {
+      await streamOpenRouterResponse(buildSynthesisRequest('complete evidence'), () => {}, 50)
+    } catch (error) {
+      caught = error
+    }
+    const usage = getLlmUsageFromError(caught)
+    expect(usage?.inputTokens).toBeGreaterThan(0)
+    expect(usage?.outputTokens).toBeGreaterThan(0)
+  })
+})

@@ -1041,6 +1041,25 @@ function normalizeRootCandidate(term: string, word: string): string | null {
   return normalized
 }
 
+const MORPHEME_SIGNALS = [
+  /\+/,
+  /\b(?:compound|prefix|suffix|affix|blend|portmanteau|combining form|equivalent to|formed (?:from|on|with))/i,
+  // Affix notation: "-phone" or "tele-", but not hyphens inside a word.
+  /(?:^|[\s("'‘“])[-‐‑]\p{L}/u,
+  /\p{L}[-‐‑](?=$|[\s),;:.'"’”])/u,
+  // "from philos 'loving' and sophia 'wisdom'"
+  /\bfrom\b[^.;\n]*\band\b/i,
+]
+
+/**
+ * Whether source text hints that a word is built from more than one morpheme.
+ * For single-morpheme words the root-extraction model returns the word itself,
+ * which research then drops, so the call is only worth making when this holds.
+ */
+export function hasMorphemeSignal(text: string): boolean {
+  return MORPHEME_SIGNALS.some((pattern) => pattern.test(text))
+}
+
 /**
  * CPU-only root extraction: derivation formulas ("From X + Y",
  * "equivalent to X + Y") plus hyphen-marked affix morphemes from the
@@ -1226,6 +1245,7 @@ export async function conductAgenticResearch(
       if (
         !cpu.length &&
         entries.length === 1 &&
+        hasMorphemeSignal(entries[0].text) &&
         lexicalSourceRecords(mainSourceRecords(context.mainWord)).some(
           (source) => sourceEvidenceRole(source) === 'etymology'
         )
@@ -1321,9 +1341,11 @@ export async function conductAgenticResearch(
         [normalizedWord, ...context.rootResearch.map((root) => root.root)],
         sources.flatMap((source) => source.data.relatedEntries ?? [])
       )
+      // Like extra roots, related terms only need dictionary evidence; Wikipedia
+      // and Incels Wiki articles would spend source budget and prompt tokens.
       const related = await session.lookupMany(
         relatedTerms.map((term) => ({ word: term, language })),
-        { progressLanguage: language }
+        { progressLanguage: language, skipOptionalSources: true }
       )
       for (const result of related) {
         recordLookup(context, result)

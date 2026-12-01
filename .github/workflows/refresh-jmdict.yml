@@ -1,0 +1,128 @@
+name: Refresh JMdict
+
+# The runtime treats a JMdict snapshot older than 31 days as unavailable
+# (lib/jmdict.ts). Running twice a month keeps a refresh PR waiting well
+# before that, with time to review, merge and release it.
+on:
+  schedule:
+    - cron: '17 3 1,15 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: refresh-jmdict
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build snapshot
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.build.outputs.changed }}
+      date: ${{ steps.build.outputs.date }}
+      sha256: ${{ steps.build.outputs.sha256 }}
+      entries: ${{ steps.build.outputs.entries }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download and index JMdict
+        id: build
+        run: |
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$RUNNER_TEMP/JMdict_e.gz" https://www.edrdg.org/pub/Nihongo/JMdict_e.gz
+          sha256="$(sha256sum "$RUNNER_TEMP/JMdict_e.gz" | cut -d' ' -f1)"
+          python3 scripts/build-jmdict-index.py --source "$RUNNER_TEMP/JMdict_e.gz" --sha256 "$sha256"
+          if git diff --quiet -- data/jmdict; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+          echo "date=$(jq -r .date data/jmdict/manifest.json)" >> "$GITHUB_OUTPUT"
+          echo "entries=$(jq -r .entries data/jmdict/manifest.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Bun
+        if: steps.build.outputs.changed == 'true'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        if: steps.build.outputs.changed == 'true'
+        run: bun install --frozen-lockfile
+
+      # A pull request opened with GITHUB_TOKEN does not start the usual CI
+      # workflows, so the checks that would gate it run here instead.
+      - name: Test
+        if: steps.build.outputs.changed == 'true'
+        run: bun run test
+
+      - name: Typecheck
+        if: steps.build.outputs.changed == 'true'
+        run: bun run typecheck
+
+      - name: Upload snapshot
+        if: steps.build.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: jmdict
+          path: data/jmdict/
+          retention-days: 7
+
+  pull-request:
+    name: Open pull request
+    needs: build
+    if: needs.build.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    # Write access lives only in this job, which runs no dependency code.
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download snapshot
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: jmdict
+          path: data/jmdict/
+
+      - name: Commit and open pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DATE: ${{ needs.build.outputs.date }}
+          SHA256: ${{ needs.build.outputs.sha256 }}
+          ENTRIES: ${{ needs.build.outputs.entries }}
+        run: |
+          branch="chore/refresh-jmdict-$DATE"
+          if [ "$(gh pr list --head "$branch" --state all --json number --jq length)" != "0" ]; then
+            echo "A pull request for $branch already exists; nothing to do."
+            exit 0
+          fi
+          # A branch without a PR means an earlier run pushed but could not open
+          # the PR (for example before Actions was allowed to); open it now.
+          if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
+            echo "Branch $branch exists without a pull request; opening one."
+          else
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git switch -c "$branch"
+            git add data/jmdict
+            git commit -m "chore: refresh JMdict snapshot to $DATE"
+            git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$branch"
+          fi
+          gh pr create --base main --head "$branch" \
+            --title "chore: refresh JMdict snapshot to $DATE" \
+            --body "Before: the bundled JMdict snapshot is older and stops being used 31 days after its creation date.
+
+          After: the snapshot is dated $DATE ($ENTRIES entries), so Japanese lookups keep JMdict evidence for another 31 days once this is released.
+
+          Built by the Refresh JMdict workflow from the official download (sha256 \`$SHA256\`). Tests and typecheck passed in that run. Production picks this up only after a release."

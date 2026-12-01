@@ -40,8 +40,7 @@ import {
   attemptPromotion,
 } from '@/lib/singleflight'
 import { incrCounter, incrLanguageCounter } from '@/lib/counters'
-import { pronunciationKey } from '@/lib/pronunciation'
-import { prewarmPronunciation, primarySpeechIpa } from '@/lib/pronunciationPrewarm'
+import { prewarmPronunciation } from '@/lib/pronunciationPrewarm'
 import { safeError } from '@/lib/errorUtils'
 import { logEvent } from '@/lib/logEvents'
 import { getEnv } from '@/lib/env'
@@ -55,7 +54,7 @@ import {
   parseLanguageCode,
   type LanguageCode,
 } from '@/lib/languages'
-import { normalizeScriptTargets } from '@/lib/scriptTargets'
+import { normalizeScriptTargets, spellingPronunciation } from '@/lib/scriptTargets'
 
 export const maxDuration = 300
 const IN_PROGRESS_MESSAGE = 'Request in progress, please retry in a few seconds.'
@@ -529,11 +528,12 @@ export async function GET(request: NextRequest) {
             baseFetches + CONFIG.maxFetchesPerExtraLanguage * Math.max(0, languages.length - 1)
           )
         )
+        const displayedLanguages = [...new Set([...(latest?.languages ?? []), ...languages])].sort(
+          (a, b) => LANGUAGES[a].priority - LANGUAGES[b].priority
+        )
         emit?.({
           type: 'languages_resolved',
-          languages: [...new Set([...(latest?.languages ?? []), ...languages])].sort(
-            (a, b) => LANGUAGES[a].priority - LANGUAGES[b].priority
-          ),
+          languages: displayedLanguages,
           otherLanguages: resolved.otherLanguages,
           ...(knownOffers.length ? { otherScripts: knownOffers } : {}),
         })
@@ -553,16 +553,22 @@ export async function GET(request: NextRequest) {
         )
           attempted.add(hint)
         const incompleteLanguages = new Set<LanguageCode>()
-        const prewarmedAudioKeys = new Set<string>()
+        // Pre-warm one clip per request, for the language the page opens on.
+        // Other languages' clips are rarely played and each is a paid TTS call.
+        const primaryLanguage = hint ?? displayedLanguages[0]
+        let audioPrewarmed = false
         const scheduleAudioPrewarm = (language: LanguageCode, pronunciation?: string) => {
-          if (request.signal.aborted) return
-          const ipa = primarySpeechIpa(language, pronunciation)
-          const key = pronunciationKey(normalizedWord, language, ipa)
-          if (prewarmedAudioKeys.has(key)) return
-          prewarmedAudioKeys.add(key)
+          // The Play button only renders when the entry has a pronunciation.
+          if (request.signal.aborted || audioPrewarmed || !pronunciation) return
+          if (language !== primaryLanguage) return
+          audioPrewarmed = true
+          // Speak what the Play button speaks: a unique kana reading for Japanese,
+          // otherwise the headword, so the clip lands under the key it requests.
+          const spokenWord =
+            spellingPronunciation(language, resolvedIdentity.spellings) ?? normalizedWord
           // Start immediately in parallel with remaining LLM synthesis, and register with
           // after() so serverless runtimes let the Redis write and lock release complete.
-          const task = prewarmPronunciation(normalizedWord, language, pronunciation).then(
+          const task = prewarmPronunciation(spokenWord, language, pronunciation).then(
             () => undefined
           )
           deferCounter(() => task)
@@ -596,6 +602,9 @@ export async function GET(request: NextRequest) {
             try {
               const synthesis = await synthesizeFromResearch(research, {
                 signal: request.signal,
+                // The budget may have been crossed by concurrent lookups since
+                // the request started; don't pay for a retry past it.
+                allowRetry: async () => (await getCostMode()) !== 'cache_only',
                 onEarlyPronunciation: (pronunciation) =>
                   scheduleAudioPrewarm(language, pronunciation),
                 ...(progress
