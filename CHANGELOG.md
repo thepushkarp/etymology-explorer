@@ -8,6 +8,8 @@ plain-text bullet under a `###` group. `Unreleased` appears only in beta builds.
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-01
+
 ### Changed
 
 - Skip the root-finding model call for words whose sources show a single morpheme, and stop fetching Wikipedia and Incels Wiki articles for related terms, so English lookups make fewer paid and external calls.
