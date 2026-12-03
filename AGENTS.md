@@ -219,6 +219,9 @@ URL. Crawler traffic must never cost LLM money:
   (`@vercel/functions`) using the same `etymology-word:{word}` tag (plus the `lookup` word's tag when it differs). The
   revalidation above therefore also deletes the CDN copy. Lookup-group links and the stale badge can
   lag by up to a day; keep the tag call on every render, hit or miss, or traced words keep their miss page.
+  `etymologyWordTag` hashes words whose tag would pass Vercel's 256-byte limit. A miss caused by a
+  failed Redis read (`EntryReadError`) deletes its own CDN copy after the response, since a page cannot
+  drop the header itself.
 - **`lib/tracedWords.ts`** - SCANs durable entry keys and supported legacy prefixes during migration (cursor-paginated, capped at 1000; legacy discoveries migrate with four concurrent cache-only reads,
   daily `unstable_cache`). Shared by `app/sitemap.ts` and the `/words` A–Z index
   (`app/words/page.tsx`), which is the crawlable internal-link path to every cached word page;

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { revalidateTag } from 'next/cache'
 import { after } from 'next/server'
 import type { EntrySpelling, EtymologyResult, ScriptTarget, WordEntry } from './types'
@@ -331,8 +332,24 @@ export async function publishSpellingAliases(
   }
 }
 
+// Vercel's CDN rejects cache tags over 256 UTF-8 bytes, and a long Japanese or
+// Devanagari word can pass that. Those words use a hash instead, so the page's
+// CDN tag and the revalidation that clears it always name the same tag.
+const MAX_CACHE_TAG_BYTES = 256
+
 export function etymologyWordTag(word: string): string {
-  return `etymology-word:${canonicalizeWord(word)}`
+  const normalized = canonicalizeWord(word)
+  const tag = `etymology-word:${normalized}`
+  if (Buffer.byteLength(tag, 'utf8') <= MAX_CACHE_TAG_BYTES) return tag
+  return `etymology-word:sha256:${createHash('sha256').update(normalized).digest('hex')}`
+}
+
+/** A Redis failure while reading an entry, as opposed to a word that has no entry. */
+export class EntryReadError extends Error {
+  constructor(cause: unknown) {
+    super('Entry read failed', { cause })
+    this.name = 'EntryReadError'
+  }
 }
 
 /** Walk legacy prose without changing identifiers, source scopes or lexical forms. */
@@ -481,7 +498,7 @@ export async function getCachedEntriesBatch(
 /** Validate on read; freshness never removes a word from the durable corpus. */
 export async function getCachedEntry(
   word: string,
-  options?: { durableOnly?: boolean }
+  options?: { durableOnly?: boolean; throwOnReadError?: boolean }
 ): Promise<{ entry: WordEntry; stale: boolean } | null> {
   const redis = getRedis()
   if (!redis) return null
@@ -544,13 +561,14 @@ export async function getCachedEntry(
         ex: CONFIG.etymologyCacheTTL,
         nx: true,
       })
-      if (stored === null) return getCachedEntry(normalized)
+      if (stored === null) return getCachedEntry(normalized, options)
     } catch (error) {
       console.error('[Cache] Legacy migration write error:', safeError(error))
     }
     return { entry, stale: true }
   } catch (error) {
     console.error('[Cache] Entry get error:', safeError(error))
+    if (options?.throwOnReadError) throw new EntryReadError(error)
     return null
   }
 }

@@ -4,11 +4,28 @@ import type { LanguageCode } from '@/lib/languages'
 import { etymologyResult } from '@/lib/testSupport/etymologyResult'
 
 let cachedEntry: { entry: WordEntry; stale: boolean } | null = null
+let readFails = false
+
+class EntryReadError extends Error {}
 
 mock.module('@/lib/cache', () => ({
   ENTRY_PREFIX: 'entry:test:',
-  getCachedEntry: async () => cachedEntry,
+  EntryReadError,
+  getCachedEntry: async () => {
+    if (readFails) throw new EntryReadError('redis down')
+    return cachedEntry
+  },
   etymologyWordTag: (word: string) => word,
+}))
+
+// Collects work the page schedules for after the response.
+const afterTasks: (() => Promise<void>)[] = []
+const realNextServer = await import('next/server')
+mock.module('next/server', () => ({
+  ...realNextServer,
+  after: (task: () => Promise<void>) => {
+    afterTasks.push(task)
+  },
 }))
 
 // unstable_cache needs Next's incremental cache runtime; pass functions through
@@ -18,9 +35,13 @@ mock.module('next/cache', () => ({
 
 // Records the CDN cache tags each render adds, so entry writes can purge them.
 const cacheTags: string[][] = []
+const deletedTags: (string | string[])[] = []
 mock.module('@vercel/functions', () => ({
   addCacheTag: async (tags: string | string[]) => {
     cacheTags.push(Array.isArray(tags) ? tags : [tags])
+  },
+  dangerouslyDeleteByTag: async (tags: string | string[]) => {
+    deletedTags.push(tags)
   },
 }))
 
@@ -147,6 +168,22 @@ describe('/word/[word] generateMetadata', () => {
     cacheTags.length = 0
     await WordPage(paramsFor('zymurgology'))
     expect(cacheTags).toEqual([['zymurgology']])
+    expect(afterTasks).toHaveLength(0)
+  })
+
+  test('deletes the CDN copy of a page rendered after a failed read', async () => {
+    cachedEntry = null
+    readFails = true
+    afterTasks.length = 0
+    deletedTags.length = 0
+    try {
+      await WordPage(paramsFor('zymurgology'))
+    } finally {
+      readFails = false
+    }
+    expect(afterTasks).toHaveLength(1)
+    await afterTasks[0]()
+    expect(deletedTags).toEqual(['zymurgology'])
   })
 
   test('secondary language remains self-canonical and names its language in metadata and OG', async () => {

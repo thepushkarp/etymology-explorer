@@ -1,7 +1,8 @@
 import type { Metadata } from 'next'
 import { cache } from 'react'
 import { unstable_cache } from 'next/cache'
-import { addCacheTag } from '@vercel/functions'
+import { addCacheTag, dangerouslyDeleteByTag } from '@vercel/functions'
+import { after } from 'next/server'
 import { notFound, redirect } from 'next/navigation'
 import { CONFIG } from '@/lib/config'
 import { SiteFooter } from '@/components/SiteFooter'
@@ -10,6 +11,7 @@ import { EntryView } from '@/components/EntryView'
 import { WordTraceExperience } from '@/components/WordTraceExperience'
 import {
   ENTRY_PREFIX,
+  EntryReadError,
   entryIsStale,
   etymologyWordTag,
   filterFreshSpellings,
@@ -71,12 +73,13 @@ async function resolveRoute(params: WordPageProps['params']): Promise<ResolvedWo
 // so an outage can never freeze a word as noindex. Staleness and spelling-proof
 // freshness are evaluated dynamically on every read.
 const CACHE_MISS = Symbol('word-page-cache-miss')
+const READ_FAILED = Symbol('word-page-read-failed')
 
 const loadCachedEntryData = cache(async (word: string) => {
   try {
     return await unstable_cache(
       async () => {
-        const result = await getCachedEntry(word)
+        const result = await getCachedEntry(word, { throwOnReadError: true })
         if (!result) throw CACHE_MISS
         return result.entry
       },
@@ -88,13 +91,18 @@ const loadCachedEntryData = cache(async (word: string) => {
     )()
   } catch (error) {
     if (error === CACHE_MISS) return null
+    if (error instanceof EntryReadError) return READ_FAILED
     throw error
   }
 })
 
+const entryReadFailed = cache(async (word: string) => {
+  return (await loadCachedEntryData(word)) === READ_FAILED
+})
+
 const loadCachedEntry = cache(async (word: string) => {
   const raw = await loadCachedEntryData(word)
-  if (!raw) return null
+  if (!raw || raw === READ_FAILED) return null
   const entry = filterFreshSpellings(raw)
   return { entry, stale: entryIsStale(entry) }
 })
@@ -192,6 +200,23 @@ async function tagWordPage(word: string, lookup: string | undefined) {
   }
 }
 
+// A page can't change its own response headers, so a miss caused by a failed
+// Redis read would otherwise sit on the CDN for a day under the next.config.ts
+// header. Once the response has gone out, delete that CDN copy by the word's
+// tag; the short wait lets the CDN finish storing the response first.
+const CDN_DELETE_DELAY_MS = 2000
+
+function dropCdnCopyAfterResponse(word: string) {
+  after(async () => {
+    await new Promise((resolve) => setTimeout(resolve, CDN_DELETE_DELAY_MS))
+    try {
+      await dangerouslyDeleteByTag(etymologyWordTag(word))
+    } catch (error) {
+      console.warn('[WordPage] CDN delete skipped:', error)
+    }
+  })
+}
+
 export default async function WordPage({ params, searchParams }: WordPageProps) {
   const [resolvedParams, rawSearchParams] = await Promise.all([params, searchParams])
   const route = await resolveRoute(Promise.resolve(resolvedParams))
@@ -209,6 +234,7 @@ export default async function WordPage({ params, searchParams }: WordPageProps) 
       ? getLookupGroup(selection.lookup)
       : Promise.resolve(undefined),
   ])
+  if (!cached && (await entryReadFailed(word))) dropCdnCopyAfterResponse(word)
   const selectedLanguage = language ?? cached?.entry.languages[0]
   const result = selectedLanguage ? cached?.entry.entries[selectedLanguage] : undefined
   const rawLookupGroup =
