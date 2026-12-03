@@ -2,6 +2,7 @@
 
 import { memo } from 'react'
 import Link from 'next/link'
+import { GitHubStarButton } from '@/components/GitHubStarButton'
 import { SearchBox } from '@/components/SearchBox'
 import { LanguageSelect } from '@/components/LanguageSelect'
 import { ThemeToggle } from '@/components/ThemeToggle'
@@ -25,7 +26,7 @@ function HeaderSearch() {
 
 export const SiteHeader = memo(function SiteHeader({ showSearch }: SiteHeaderProps) {
   return (
-    <header className="mx-auto grid w-full max-w-3xl grid-cols-[1fr_auto] items-center gap-3 px-4 pt-5 sm:flex sm:gap-6 sm:px-6 sm:pt-7">
+    <header className="mx-auto grid w-full max-w-3xl grid-cols-[1fr_auto] items-center gap-3 px-4 pt-5 sm:flex sm:gap-4 sm:px-6 sm:pt-7 md:gap-6">
       <Link
         href="/"
         className="shrink-0 font-serif text-xl italic tracking-tight text-ink transition-colors hover:text-accent focus-visible:text-accent sm:mr-auto"
@@ -37,8 +38,9 @@ export const SiteHeader = memo(function SiteHeader({ showSearch }: SiteHeaderPro
           <HeaderSearch />
         </div>
       )}
-      <div className="flex shrink-0 items-center gap-4">
+      <div className="flex shrink-0 items-center gap-3 sm:gap-4">
         <VersionInfo />
+        <GitHubStarButton />
         <ThemeToggle />
       </div>
     </header>

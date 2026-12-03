@@ -1,5 +1,6 @@
 import { memo } from 'react'
 import Link from 'next/link'
+import { REPO_URL } from '@/lib/changelog'
 
 const LINKS = [
   { href: '/words', label: 'Index' },
@@ -18,13 +19,8 @@ export const SiteFooter = memo(function SiteFooter() {
         ))}
       </nav>
       <p className="ml-auto flex items-center gap-2">
-        <a
-          href="https://github.com/thepushkarp/etymology-explorer"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="link"
-        >
-          Source
+        <a href={REPO_URL} target="_blank" rel="noopener noreferrer" className="link">
+          Source Code
         </a>
         <span aria-hidden="true" className="text-rule">
           |

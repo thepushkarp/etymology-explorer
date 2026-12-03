@@ -46,6 +46,7 @@ const APP_ORIGINS = [
   'https://openrouter.ai',
   'https://api.elevenlabs.io',
   'https://books.google.com',
+  'https://api.github.com',
 ] as const
 
 function isSourceOrigin(origin: string): boolean {
