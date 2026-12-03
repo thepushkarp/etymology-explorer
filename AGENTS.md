@@ -113,14 +113,14 @@ GET /api/etymology?word=X[&stream=true]   (maxDuration 300s)
 The app operates in **public mode** with server-side cost controls (added in PR #41):
 
 - **`proxy.ts`** - Node middleware for rate limiting via @upstash/ratelimit:
-  - Etymology: 20 req/min + 200 req/day per IP
+  - Etymology: 20 req/min + 30 req/day per IP
   - Pronunciation: 20 req/min per IP
   - General: 60 req/min per IP
   - CSP headers for pages and API responses (pages use `script-src 'self' 'unsafe-inline'` because statically prerendered HTML carries per-build Next.js inline flight scripts that can't be hashed or nonce'd)
   - Legacy `/?q=word` deep links 308 to `/word/{word}` here, keeping `/` statically prerendered
 
 - **`lib/config.ts`** - Centralized configuration:
-  - Per-IP rate caps: etymology 20/min + 200/day, pronunciation 20/min, general 60/min
+  - Per-IP rate caps: etymology 20/min + 30/day, pronunciation 20/min, general 60/min
   - USD monthly limit: $10/month (conservative fallback-chain pricing in `costTracking` when OpenRouter omits provider-reported cost)
   - Timeouts: source fetches 5s, synthesis LLM 90s, root-extraction and lookup-fallback LLM 30s (synthesis, root extraction and lookup fallback each cap max_output_tokens at 10k, because hidden reasoning counts against it), TTS 15s
   - Word/phrase validation: maximum 120 canonical characters; Unicode letters/marks, spaces, apostrophes, and hyphens

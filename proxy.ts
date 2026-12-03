@@ -5,7 +5,7 @@ import { checkRateLimits, type LimiterName } from '@/lib/rateLimit'
 import { canonicalizeWord, isValidWord } from '@/lib/validation'
 
 // Proxy enforces coarse per-IP caps across API routes. Strict etymology caps
-// (20/min + 200/day) run in app/api/etymology/route.ts only when a request
+// (20/min + 30/day) run in app/api/etymology/route.ts only when a request
 // misses cache and would trigger live source/LLM work.
 function limitersFor(pathname: string): LimiterName[] {
   if (pathname === '/api/pronunciation') return ['pronunciation']

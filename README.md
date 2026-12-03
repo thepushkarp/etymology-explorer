@@ -244,7 +244,7 @@ etymology-explorer/
 ## How It Works
 
 1. **Request Deduplication**: Singleflight owner-token locks (90s TTL, heartbeat-extended) ensure one pipeline run per word; waiters poll the cache for the holder's result, and streaming waiters can take over if the holder crashes
-2. **Rate Limiting**: Per-IP rate limiting (20 req/min + 200 req/day) via Upstash Redis
+2. **Rate Limiting**: Per-IP rate limiting (20 req/min + 30 req/day) via Upstash Redis
 3. **Cache Check**: One durable `entry:v1:{word}` contains every successful language. Schema validation runs on reads. Fresh entries are served immediately; in-app searches and word links refresh stale saved entries in the background. Direct visits, reloads, and crawlers only read the cached result. Incomplete entries remain durable and become retraceable after five minutes. Legacy entries remain discoverable and migrate during bounded corpus scans (up to 1,000 words) or on read. Negative misses are scoped to Auto or the explicit language hint. Without Redis, uncached searches return 503 (fail closed)
 4. **Grounded Etymology Pipeline**:
    - **Parser** (CPU-only): Extracts "from X, from Y" chains from raw source text
