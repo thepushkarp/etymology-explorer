@@ -91,8 +91,8 @@ if (process.env.ENTRY_ROUTE_TEST_WORKER !== '1') {
       singleflight: {
         ...CONFIG.singleflight,
         waiterPollIntervalMs: 1,
-        unaryWaiterMaxWaitMs: 12,
-        streamWaiterMaxWaitMs: 12,
+        unaryWaiterMaxWaitMs: 250,
+        streamWaiterMaxWaitMs: 250,
       },
     },
   }))
@@ -850,7 +850,7 @@ if (process.env.ENTRY_ROUTE_TEST_WORKER !== '1') {
     lock = 'busy'
     const updated = { ...original, tracedAt: '2026-11-10T00:00:00.000Z' }
     read = () => (calls.reads >= 4 ? { entry: updated, stale: false } : saved)
-    // This checks cache generations; scheduler delays must not expire the fixture's 12 ms window.
+    // This checks cache generations; scheduler delays must not expire the fixture's wait window.
     const clock = spyOn(Date, 'now').mockReturnValue(0)
     try {
       const response = await get('&refresh=1')
@@ -981,14 +981,22 @@ if (process.env.ENTRY_ROUTE_TEST_WORKER !== '1') {
     saved = { entry: original, stale: true }
     lock = 'busy'
     const controller = new AbortController()
-    promotion = async () => {
-      controller.abort()
-      return { status: 'held' }
+    const now = Date.now()
+    const clock = spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      promotion = async () => {
+        controller.abort()
+        // Even if the poll exceeded the waiter window, cancellation must return 499 instead of 429.
+        clock.mockReturnValue(now + 1000)
+        return { status: 'held' }
+      }
+      expect((await get('&refresh=1', controller.signal)).status).toBe(499)
+      expect(calls.research).toBe(0)
+      expect(calls.writes).toBe(0)
+      expect(saved.entry).toEqual(original)
+    } finally {
+      clock.mockRestore()
     }
-    expect((await get('&refresh=1', controller.signal)).status).toBe(499)
-    expect(calls.research).toBe(0)
-    expect(calls.writes).toBe(0)
-    expect(saved.entry).toEqual(original)
   })
 
   test('strict etymology rate limits run only on uncached work and never block cached hits', async () => {

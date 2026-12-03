@@ -817,6 +817,7 @@ export async function GET(request: NextRequest) {
             return { kind: 'no_sources', otherScripts: next.entry.otherScripts }
         }
         if (negative) return { kind: 'no_sources', otherScripts: negative.otherScripts }
+        request.signal.throwIfAborted()
         const promotion = await attemptPromotion(lockKey)
         if (promotion.status === 'holder_failed')
           return {
@@ -828,8 +829,10 @@ export async function GET(request: NextRequest) {
             ]),
           }
         if (promotion.status === 'promoted') return runHolder(promotion.token, emit)
+        request.signal.throwIfAborted()
         emit?.({ type: 'singleflight_wait', waitedMs: Date.now() - started })
       }
+      request.signal.throwIfAborted()
       return { kind: 'timeout' }
     }
     if (shouldStream) {
