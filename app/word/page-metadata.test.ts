@@ -16,6 +16,14 @@ mock.module('next/cache', () => ({
   unstable_cache: (fn: (...args: unknown[]) => unknown) => fn,
 }))
 
+// Records the CDN cache tags each render adds, so entry writes can purge them.
+const cacheTags: string[][] = []
+mock.module('@vercel/functions', () => ({
+  addCacheTag: async (tags: string | string[]) => {
+    cacheTags.push(Array.isArray(tags) ? tags : [tags])
+  },
+}))
+
 const { default: WordPage, generateMetadata } = await import('./[...segments]/page')
 
 const fixture: EtymologyResult = etymologyResult({
@@ -132,6 +140,13 @@ describe('/word/[word] generateMetadata', () => {
       language: 'fr',
       stale: true,
     })
+  })
+
+  test('tags each word page with its word so entry writes purge the CDN copy', async () => {
+    cachedEntry = null
+    cacheTags.length = 0
+    await WordPage(paramsFor('zymurgology'))
+    expect(cacheTags).toEqual([['zymurgology']])
   })
 
   test('secondary language remains self-canonical and names its language in metadata and OG', async () => {

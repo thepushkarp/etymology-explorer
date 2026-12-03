@@ -18,6 +18,14 @@ const nextConfig: NextConfig = {
   async headers() {
     return [
       {
+        // Word pages render on a function (they read searchParams). Vercel's CDN
+        // keeps each one for a day; the page tags its response with the word's
+        // cache tag, and entry writes purge that tag, so new traces show at once.
+        // This header is read only by Vercel's CDN; browsers still revalidate.
+        source: '/word/:path*',
+        headers: [{ key: 'Vercel-CDN-Cache-Control', value: 'public, max-age=86400' }],
+      },
+      {
         source: '/(.*)',
         headers: [
           { key: 'X-Content-Type-Options', value: 'nosniff' },

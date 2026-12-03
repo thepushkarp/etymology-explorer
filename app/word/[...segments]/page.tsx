@@ -1,6 +1,7 @@
 import type { Metadata } from 'next'
 import { cache } from 'react'
 import { unstable_cache } from 'next/cache'
+import { addCacheTag } from '@vercel/functions'
 import { notFound, redirect } from 'next/navigation'
 import { CONFIG } from '@/lib/config'
 import { SiteFooter } from '@/components/SiteFooter'
@@ -176,6 +177,21 @@ export async function generateMetadata({
   }
 }
 
+// next.config.ts lets Vercel's CDN keep /word/* responses for a day. Tagging
+// each response with the word's tag means the revalidateTag(..., { expire: 0 })
+// that every entry write already runs also deletes the CDN copy, so a word
+// traced live shows its entry on the next load instead of the untraced page.
+async function tagWordPage(word: string, lookup: string | undefined) {
+  try {
+    const tags = [etymologyWordTag(word)]
+    if (lookup && lookup !== word) tags.push(etymologyWordTag(lookup))
+    await addCacheTag(tags)
+  } catch (error) {
+    // Outside Vercel there is no CDN to tag; never fail the page over it.
+    console.warn('[WordPage] Cache tag skipped:', error)
+  }
+}
+
 export default async function WordPage({ params, searchParams }: WordPageProps) {
   const [resolvedParams, rawSearchParams] = await Promise.all([params, searchParams])
   const route = await resolveRoute(Promise.resolve(resolvedParams))
@@ -186,6 +202,7 @@ export default async function WordPage({ params, searchParams }: WordPageProps) 
   }
   const selection = selectionForWordPath(query, decodeURIComponent(resolvedParams.segments.at(-1)!))
   const { language, word } = route
+  await tagWordPage(word, selection.lookup)
   const [cached, externalGroup] = await Promise.all([
     loadCachedEntry(word),
     selection.lookup && selection.lookup !== word
