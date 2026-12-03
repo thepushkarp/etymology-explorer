@@ -8,6 +8,8 @@ plain-text bullet under a `###` group. `Unreleased` appears only in beta builds.
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-03
+
 ### Changed
 
 - Lower the daily cap on lookups that miss the cache from 200 to 30 per visitor, to keep server CPU within Vercel's free allowance; cached words are not counted.
