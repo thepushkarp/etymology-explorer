@@ -8,6 +8,12 @@ plain-text bullet under a `###` group. `Unreleased` appears only in beta builds.
 
 ## [Unreleased]
 
+### Changed
+
+- Lower the daily cap on lookups that miss the cache from 200 to 30 per visitor, to keep server CPU within Vercel's free allowance; cached words are not counted.
+- Disallow known AI training crawlers by name in robots.txt, including the Google-Extended and Applebot-Extended tokens; search engines and AI answer tools are still allowed.
+- Cache word pages on Vercel's CDN for a day so repeat visits skip the server render; tracing a word clears its cached page, so the result still shows on the next load.
+
 ## [0.2.5] - 2026-12-01
 
 ### Changed

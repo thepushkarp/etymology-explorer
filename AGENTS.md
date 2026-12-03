@@ -113,14 +113,14 @@ GET /api/etymology?word=X[&stream=true]   (maxDuration 300s)
 The app operates in **public mode** with server-side cost controls (added in PR #41):
 
 - **`proxy.ts`** - Node middleware for rate limiting via @upstash/ratelimit:
-  - Etymology: 20 req/min + 200 req/day per IP
+  - Etymology: 20 req/min + 30 req/day per IP
   - Pronunciation: 20 req/min per IP
   - General: 60 req/min per IP
   - CSP headers for pages and API responses (pages use `script-src 'self' 'unsafe-inline'` because statically prerendered HTML carries per-build Next.js inline flight scripts that can't be hashed or nonce'd)
   - Legacy `/?q=word` deep links 308 to `/word/{word}` here, keeping `/` statically prerendered
 
 - **`lib/config.ts`** - Centralized configuration:
-  - Per-IP rate caps: etymology 20/min + 200/day, pronunciation 20/min, general 60/min
+  - Per-IP rate caps: etymology 20/min + 30/day, pronunciation 20/min, general 60/min
   - USD monthly limit: $10/month (conservative fallback-chain pricing in `costTracking` when OpenRouter omits provider-reported cost)
   - Timeouts: source fetches 5s, synthesis LLM 90s, root-extraction and lookup-fallback LLM 30s (synthesis, root extraction and lookup fallback each cap max_output_tokens at 10k, because hidden reasoning counts against it), TTS 15s
   - Word/phrase validation: maximum 120 canonical characters; Unicode letters/marks, spaces, apostrophes, and hyphens
@@ -214,12 +214,22 @@ URL. Crawler traffic must never cost LLM money:
   and `{ expire: 0 }` hard-expires the tag (the `'max'` profile would only mark it
   stale-while-revalidate). A freshly traced word's page serves content on the next load
   instead of a cached miss payload.
+- **CDN cache for word pages**: `next.config.ts` keeps `/word/*` responses on Vercel's CDN
+  for a day (`Vercel-CDN-Cache-Control`), and the page tags its response with `addCacheTag`
+  (`@vercel/functions`) using the same `etymology-word:{word}` tag (plus the `lookup` word's tag when it differs). The
+  revalidation above therefore also deletes the CDN copy. Lookup-group links and the stale badge can
+  lag by up to a day; keep the tag call on every render, hit or miss, or traced words keep their miss page.
+  `etymologyWordTag` hashes words whose tag would pass Vercel's 256-byte limit. A miss caused by a
+  failed Redis read (`EntryReadError`) deletes its own CDN copy after the response, since a page cannot
+  drop the header itself.
 - **`lib/tracedWords.ts`** - SCANs durable entry keys and supported legacy prefixes during migration (cursor-paginated, capped at 1000; legacy discoveries migrate with four concurrent cache-only reads,
   daily `unstable_cache`). Shared by `app/sitemap.ts` and the `/words` A–Z index
   (`app/words/page.tsx`), which is the crawlable internal-link path to every cached word page;
   its import graph is held to the same no-LLM invariant by `app/word/import-graph.test.ts`.
 - **`app/robots.txt/route.ts`** - Opts into search and AI answer engines (`ai-input=yes`), out
-  of training (`ai-train=no`); always advertises the canonical `SITE_ORIGIN` sitemap.
+  of training (`ai-train=no`), with a named `Disallow: /` group for known training crawlers
+  (GPTBot, ClaudeBot, CCBot, Google-Extended, Applebot-Extended, meta-externalagent, Bytespider);
+  always advertises the canonical `SITE_ORIGIN` sitemap.
 - **`app/og/route.tsx`** - `/og?word={word}` renders a per-word OG card; without a valid
   `word` it falls back to the brand card.
 - **Canonicals & redirects**: legacy `/?q=word` deep links permanently redirect (308) to

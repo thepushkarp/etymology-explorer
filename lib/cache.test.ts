@@ -25,6 +25,7 @@ const {
   cacheAudio,
   cacheEntry,
   cacheNegative,
+  EntryReadError,
   etymologyWordTag,
   getCachedAudio,
   getCachedEntriesBatch,
@@ -233,6 +234,30 @@ describe('durable entries', () => {
     const accented = entry({ ...RESULT, word: 'café' })
     currentRedis = fakeRedis({ get: mock(async () => accented) })
     expect((await getCachedEntry('cafe\u0301'))?.entry.word).toBe('café')
+  })
+
+  test('keeps word cache tags within 256 UTF-8 bytes', () => {
+    const long = 'あ'.repeat(81)
+    const tag = etymologyWordTag(long)
+    expect(tag).toMatch(/^etymology-word:sha256:[0-9a-f]{64}$/)
+    expect(etymologyWordTag(` ${long} `)).toBe(tag)
+    const fits = 'あ'.repeat(80)
+    expect(etymologyWordTag(fits)).toBe(`etymology-word:${fits}`)
+    expect(Buffer.byteLength(`etymology-word:${fits}`, 'utf8')).toBeLessThanOrEqual(256)
+  })
+
+  test('reports a failed read only when asked, so a miss stays a miss', async () => {
+    currentRedis = fakeRedis({
+      get: mock(async () => {
+        throw new Error('redis down')
+      }),
+    })
+    expect(await getCachedEntry('nice')).toBeNull()
+    await expect(getCachedEntry('nice', { throwOnReadError: true })).rejects.toBeInstanceOf(
+      EntryReadError
+    )
+    currentRedis = fakeRedis()
+    expect(await getCachedEntry('nice', { throwOnReadError: true })).toBeNull()
   })
 
   test('restores failed languages separately from successful entries', async () => {
