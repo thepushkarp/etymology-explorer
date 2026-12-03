@@ -58,7 +58,12 @@ export async function proxy(request: NextRequest) {
     }
   }
 
-  if (pathname.startsWith('/api/') && pathname !== '/api/health' && pathname !== '/api/changelog') {
+  if (
+    pathname.startsWith('/api/') &&
+    pathname !== '/api/health' &&
+    pathname !== '/api/changelog' &&
+    pathname !== '/api/github-stars'
+  ) {
     const blocked = await checkRateLimits(request, limitersFor(pathname))
     if (blocked) {
       return NextResponse.json(

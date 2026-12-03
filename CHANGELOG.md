@@ -8,6 +8,14 @@ plain-text bullet under a `###` group. `Unreleased` appears only in beta builds.
 
 ## [Unreleased]
 
+### Added
+
+- Add a GitHub Star button with a live star count to the site header.
+
+### Changed
+
+- Rename the Source link in the site footer to Source Code.
+
 ## [0.2.6] - 2026-12-03
 
 ### Changed

@@ -1,4 +1,6 @@
-export const RELEASES_URL = 'https://github.com/thepushkarp/etymology-explorer/releases'
+export const REPO_URL = 'https://github.com/thepushkarp/etymology-explorer'
+export const RELEASES_URL = `${REPO_URL}/releases`
+export const STARGAZERS_URL = `${REPO_URL}/stargazers`
 
 export interface ChangelogGroup {
   title: string
