@@ -219,7 +219,9 @@ URL. Crawler traffic must never cost LLM money:
   (`app/words/page.tsx`), which is the crawlable internal-link path to every cached word page;
   its import graph is held to the same no-LLM invariant by `app/word/import-graph.test.ts`.
 - **`app/robots.txt/route.ts`** - Opts into search and AI answer engines (`ai-input=yes`), out
-  of training (`ai-train=no`); always advertises the canonical `SITE_ORIGIN` sitemap.
+  of training (`ai-train=no`), with a named `Disallow: /` group for known training crawlers
+  (GPTBot, ClaudeBot, CCBot, Google-Extended, Applebot-Extended, meta-externalagent, Bytespider);
+  always advertises the canonical `SITE_ORIGIN` sitemap.
 - **`app/og/route.tsx`** - `/og?word={word}` renders a per-word OG card; without a valid
   `word` it falls back to the brand card.
 - **Canonicals & redirects**: legacy `/?q=word` deep links permanently redirect (308) to
