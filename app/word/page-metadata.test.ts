@@ -81,10 +81,14 @@ function entryFor(results: EtymologyResult[], stale = false) {
   }
 }
 
-function paramsFor(word: string, language?: LanguageCode) {
+function paramsFor(
+  word: string,
+  language?: LanguageCode,
+  searchParams: Record<string, string | string[] | undefined> = {}
+) {
   return {
     params: Promise.resolve({ segments: language ? [language, word] : [word] }),
-    searchParams: Promise.resolve({}),
+    searchParams: Promise.resolve(searchParams),
   }
 }
 
@@ -169,6 +173,14 @@ describe('/word/[word] generateMetadata', () => {
     await WordPage(paramsFor('zymurgology'))
     expect(cacheTags).toEqual([['zymurgology']])
     expect(afterTasks).toHaveLength(0)
+  })
+
+  test('tags non-ASCII word and distinct lookup query parameters without duplicating matching lookup', async () => {
+    cachedEntry = null
+    cacheTags.length = 0
+    await WordPage(paramsFor(encodeURIComponent('ワイフ'), 'ja', { lookup: 'ワイフ' }))
+    await WordPage(paramsFor('waifu', 'en', { lookup: 'ワイフ' }))
+    expect(cacheTags).toEqual([['ワイフ'], ['waifu', 'ワイフ']])
   })
 
   test('deletes the CDN copy of a page rendered after a failed read', async () => {
