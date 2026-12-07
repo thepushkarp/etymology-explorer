@@ -16,6 +16,10 @@ plain-text bullet under a `###` group. `Unreleased` appears only in beta builds.
 
 - Rename the Source link in the site footer to Source Code.
 
+### Fixed
+
+- Fix Japanese, Hindi, Urdu, Sanskrit, and accented word pages failing with a server error when setting CDN cache tags.
+
 ## [0.2.6] - 2026-12-03
 
 ### Changed

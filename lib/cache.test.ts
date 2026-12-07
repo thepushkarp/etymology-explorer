@@ -1,3 +1,4 @@
+import { validateHeaderValue } from 'node:http'
 import { beforeEach, describe, expect, mock, test } from 'bun:test'
 import type { EtymologyResult, WordEntry } from './types'
 import type { SpellingProof } from './cache'
@@ -140,7 +141,7 @@ describe('durable entries', () => {
     await cacheEntry(owner.word, owner)
     await publishSpellingAliases(owner, [proof])
     expect((await getCachedSpellingEntry('つなみ', 'ja'))?.entry.word).toBe('津波')
-    expect(revalidateTagMock).toHaveBeenCalledWith('etymology-word:つなみ', { expire: 0 })
+    expect(revalidateTagMock).toHaveBeenCalledWith(etymologyWordTag('つなみ'), { expire: 0 })
     expect((await getCachedSpellingEntry('つなみ'))?.word).toBe('津波')
     values.delete('entry:v1:津波')
     currentRedis.get.mockClear()
@@ -169,7 +170,7 @@ describe('durable entries', () => {
     })
     expect((await getCachedEntry('津波'))?.entry.spellings).toEqual([])
     await cacheEntry('津波', { ...owner, spellings: [] })
-    expect(revalidateTagMock).toHaveBeenLastCalledWith('etymology-word:つなみ', { expire: 0 })
+    expect(revalidateTagMock).toHaveBeenLastCalledWith(etymologyWordTag('つなみ'), { expire: 0 })
   })
   test('keeps complete and incomplete traces for one year and invalidates one word tag', async () => {
     currentRedis = fakeRedis()
@@ -181,7 +182,7 @@ describe('durable entries', () => {
       { ex: 365 * 86400 }
     )
     expect(revalidateTagMock).toHaveBeenCalledWith('etymology-word:nice', { expire: 0 })
-    expect(etymologyWordTag('cafe\u0301')).toBe('etymology-word:café')
+    expect(etymologyWordTag('cafe\u0301')).toBe('etymology-word:caf%C3%A9')
     await cacheEntry('nice', value)
     expect(currentRedis.set).toHaveBeenLastCalledWith('entry:v1:nice', value, { ex: 365 * 86400 })
   })
@@ -236,14 +237,35 @@ describe('durable entries', () => {
     expect((await getCachedEntry('cafe\u0301'))?.entry.word).toBe('café')
   })
 
-  test('keeps word cache tags within 256 UTF-8 bytes', () => {
-    const long = 'あ'.repeat(81)
+  test('keeps word cache tags HTTP-header-safe and within 256 ASCII bytes', () => {
+    const long = 'あ'.repeat(27)
     const tag = etymologyWordTag(long)
     expect(tag).toMatch(/^etymology-word:sha256:[0-9a-f]{64}$/)
     expect(etymologyWordTag(` ${long} `)).toBe(tag)
-    const fits = 'あ'.repeat(80)
-    expect(etymologyWordTag(fits)).toBe(`etymology-word:${fits}`)
-    expect(Buffer.byteLength(`etymology-word:${fits}`, 'utf8')).toBeLessThanOrEqual(256)
+    const fits = 'あ'.repeat(26)
+    expect(etymologyWordTag(fits)).toBe(`etymology-word:${encodeURIComponent(fits)}`)
+    expect(etymologyWordTag('ワイフ')).toBe('etymology-word:%E3%83%AF%E3%82%A4%E3%83%95')
+    expect(etymologyWordTag('red herring')).toBe('etymology-word:red%20herring')
+    for (const sample of [
+      'nice',
+      'ワイフ',
+      'つなみ',
+      'नमस्ते',
+      'اردو',
+      'café',
+      'cafe\u0301',
+      'red herring',
+      "l'état",
+      fits,
+      long,
+      'あ'.repeat(81),
+    ]) {
+      const value = etymologyWordTag(sample)
+      expect(Buffer.byteLength(value, 'utf8')).toBeLessThanOrEqual(256)
+      expect(value).toMatch(/^[\x21-\x7e]+$/)
+      expect(value).not.toContain(',')
+      expect(() => validateHeaderValue('vercel-cache-tag', value)).not.toThrow()
+    }
   })
 
   test('reports a failed read only when asked, so a miss stays a miss', async () => {

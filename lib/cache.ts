@@ -332,15 +332,18 @@ export async function publishSpellingAliases(
   }
 }
 
-// Vercel's CDN rejects cache tags over 256 UTF-8 bytes, and a long Japanese or
-// Devanagari word can pass that. Those words use a hash instead, so the page's
-// CDN tag and the revalidation that clears it always name the same tag.
+// Vercel's CDN writes cache tags into the `vercel-cache-tag` HTTP response
+// header and rejects tags over 256 UTF-8 bytes or containing commas.
+// Percent-encoding keeps every tag within printable ASCII (so Node's HTTP
+// header validation accepts non-ASCII scripts and spaces, and Next.js's
+// `revalidateTag` leaves the tag unchanged) while hashing encoded tags that
+// exceed 256 bytes.
 const MAX_CACHE_TAG_BYTES = 256
 
 export function etymologyWordTag(word: string): string {
   const normalized = canonicalizeWord(word)
-  const tag = `etymology-word:${normalized}`
-  if (Buffer.byteLength(tag, 'utf8') <= MAX_CACHE_TAG_BYTES) return tag
+  const tag = `etymology-word:${encodeURIComponent(normalized.toWellFormed())}`
+  if (tag.length <= MAX_CACHE_TAG_BYTES) return tag
   return `etymology-word:sha256:${createHash('sha256').update(normalized).digest('hex')}`
 }
 
