@@ -37,7 +37,7 @@ import {
   type LanguageCode,
   type EtymologyStratum,
 } from './languages'
-import type { ParsedEtymChain } from './etymologyParser'
+import { normalizeLanguageName, type ParsedEtymChain, type ParsedEtymLink } from './etymologyParser'
 import { safeError } from './errorUtils'
 import { logEvent } from './logEvents'
 import {
@@ -517,7 +517,7 @@ function attachSources(result: EtymologyResult, researchContext: ResearchContext
           historyId: entry.id,
           records: main.filter(
             (record) =>
-              sourceSpelling(record, word) === entry.sourceTitle ||
+              sourceSpelling(record, word, main) === entry.sourceTitle ||
               entry.spellingVariants?.some((v) => !v.entryOnly && v.sourceUrl === record.data.url)
           ),
         }))
@@ -739,6 +739,90 @@ function clippingPath(
   }
 }
 
+function matchesHistoricalMergeForm(link: ParsedEtymLink, form: string): boolean {
+  if (sameSpelling(link.form, form)) return true
+  if (link.variants?.some((variant) => sameSpelling(variant, form))) return true
+  const target = canonicalizeWord(form)
+  const anchor = canonicalizeWord(link.form)
+  if (!target.includes(' ') || !target.startsWith(`${anchor} `)) return false
+  const snippet = canonicalizeWord(link.rawSnippet)
+  const escaped = anchor.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const match = new RegExp(
+    `(?:^|[^\\p{L}\\p{M}\\p{N}])${escaped}(?=$|[^\\p{L}\\p{M}\\p{N}])`,
+    'u'
+  ).exec(snippet)
+  if (!match) return false
+  const start = match.index + (match[0].length - anchor.length)
+  const clause = snippet
+    .slice(start)
+    .split(/[.,;:!?()[\]“”"]/u, 1)[0]
+    .split(
+      /\s+(?:from|literally|meaning|short|equivalent|analysable|analyzable|of|with|and|or)\b/u,
+      1
+    )[0]
+    .trim()
+  return clause === target
+}
+
+function sameStageLanguage(left: string, right: string): boolean {
+  return (
+    canonicalizeWord(normalizeLanguageName(left)) === canonicalizeWord(normalizeLanguageName(right))
+  )
+}
+
+function isAttestedHistoricalComponent(
+  terminal: { form: string; stage: string },
+  mergeForm: string,
+  compounds: ParsedEtymChain[],
+  primaryChains: ParsedEtymChain[],
+  wholeChains: ParsedEtymChain[],
+  entry: ResearchEntryContext
+): boolean {
+  if (
+    compounds.some((chain) =>
+      chain.links.some(
+        (link) =>
+          link.relation === 'compound_from' &&
+          sameLexeme(terminal.form, terminal.stage, { word: link.form, language: link.language })
+      )
+    )
+  )
+    return true
+  if (
+    primaryChains.some(
+      (chain) =>
+        chain.evidenceScopeId !== entry.evidenceScopeId &&
+        ((chain.subject && sameLexeme(terminal.form, terminal.stage, chain.subject)) ||
+          chain.links.some(
+            (link) =>
+              (sameStageLanguage(terminal.stage, link.language) &&
+                (sameSpelling(terminal.form, link.form) ||
+                  Boolean(
+                    link.variants?.some((variant) => sameSpelling(terminal.form, variant))
+                  ))) ||
+              sameLexeme(terminal.form, terminal.stage, {
+                word: link.form,
+                language: link.language,
+              })
+          ))
+    )
+  )
+    return true
+  if (
+    wholeChains.some((chain) =>
+      chain.links.some(
+        (link) =>
+          sameStageLanguage(terminal.stage, link.language) &&
+          (sameSpelling(terminal.form, link.form) ||
+            Boolean(link.variants?.some((variant) => sameSpelling(terminal.form, variant))))
+      )
+    )
+  )
+    return true
+  const mergeTokens = canonicalizeWord(mergeForm).split(' ')
+  return mergeTokens.length > 1 && mergeTokens.some((token) => sameSpelling(token, terminal.form))
+}
+
 /** Evidence follows its attested component or donor, rather than the entire history's scope union. */
 function enrichScopedHistory(
   history: LexicalHistory,
@@ -757,29 +841,37 @@ function enrichScopedHistory(
   const compounds = primaryChains.filter(
     (chain) => chain.subject && chain.links.some((link) => link.relation === 'compound_from')
   )
-  const wholeAccount = primaryChains.some(
+  const wholeChains = primaryChains.filter(
     (chain) =>
-      (!chain.subject ||
-        sameLexeme(chain.subject.word, chain.subject.language, query) ||
-        (entry.formOf && sameLexeme(chain.subject.word, chain.subject.language, entry.formOf))) &&
-      chain.links.some(
-        (link) =>
-          link.relation !== 'compound_from' &&
-          !compounds.some(
-            (compound) =>
-              sameLexeme(link.form, link.language, compound.subject!) ||
-              compound.links.some((component) =>
-                sameLexeme(link.form, link.language, {
-                  word: component.form,
-                  language: component.language,
-                })
-              )
-          )
-      )
+      !chain.subject ||
+      sameLexeme(chain.subject.word, chain.subject.language, query) ||
+      (entry.formOf && sameLexeme(chain.subject.word, chain.subject.language, entry.formOf))
   )
+  const isWholeLink = (link: ParsedEtymLink) =>
+    link.relation !== 'compound_from' &&
+    !compounds.some(
+      (compound) =>
+        sameLexeme(link.form, link.language, compound.subject!) ||
+        compound.links.some((component) =>
+          sameLexeme(link.form, link.language, {
+            word: component.form,
+            language: component.language,
+          })
+        )
+    )
+  const wholeAccount = wholeChains.some((chain) => chain.links.some(isWholeLink))
   if (compounds.length && !wholeAccount && graph.branches.length && !graph.mergePoint)
     throw new Error('Schema validation failed: source compound requires its attested merge')
-  if (compounds.length && (graph.mergePoint || graph.branches.length > 1)) {
+  const hasCompoundGraph =
+    compounds.length > 0 && (Boolean(graph.mergePoint) || graph.branches.length > 1)
+  const matchesQueryCompound =
+    Boolean(graph.mergePoint) &&
+    compounds.some(
+      (chain) =>
+        sameSpelling(chain.subject!.word, graph.mergePoint!.form) &&
+        lexicalLanguageName(chain.subject!.language) === query.language
+    )
+  if (hasCompoundGraph && (context.language === 'ja' || !wholeAccount || matchesQueryCompound)) {
     const merging = compounds.filter(
       (chain) =>
         graph.mergePoint &&
@@ -815,7 +907,7 @@ function enrichScopedHistory(
         .filter((chain) => !merging.includes(chain))
         .forEach((chain) => validateContinuationOrder(branch, chain))
       enrichAncestryGraph({ branches: [branch] }, [...evidence, ...corroborationChains])
-      if (branch.stages.some((stage) => stage.confidence === 'low'))
+      if (context.language === 'ja' && branch.stages.some((stage) => stage.confidence === 'low'))
         throw new Error('Schema validation failed: component branch has unsupported ancestry')
     }
     // A merge has no stage language field. Its source relationship establishes
@@ -835,6 +927,110 @@ function enrichScopedHistory(
       ),
       ...corroborationChains,
     ])
+  } else if (hasCompoundGraph) {
+    if (!graph.mergePoint || graph.branches.length < 2)
+      throw new Error('Schema validation failed: compound merge lacks its source-attested identity')
+    const matchingWholeChains = wholeChains
+      .map((chain) => ({
+        chain,
+        linkIndex: chain.links.findIndex(
+          (link) => isWholeLink(link) && matchesHistoricalMergeForm(link, graph.mergePoint!.form)
+        ),
+      }))
+      .filter((item) => item.linkIndex >= 0)
+    if (!matchingWholeChains.length)
+      throw new Error('Schema validation failed: compound merge lacks its source-attested identity')
+    const used = new Set<string>()
+    for (const branch of graph.branches) {
+      const terminal = branch.stages.at(-1)
+      if (
+        !terminal ||
+        !isAttestedHistoricalComponent(
+          terminal,
+          graph.mergePoint.form,
+          compounds,
+          primaryChains,
+          wholeChains,
+          entry
+        )
+      )
+        throw new Error('Schema validation failed: ancestry branch is not an attested component')
+      const key = `${canonicalizeWord(normalizeLanguageName(terminal.stage))}:${canonicalizeWord(terminal.form)}`
+      if (used.has(key)) throw new Error('Schema validation failed: duplicated source component')
+      used.add(key)
+      const evidence = primaryChains.filter(
+        (chain) =>
+          !chain.subject ||
+          sameLexeme(chain.subject.word, chain.subject.language, query) ||
+          (entry.formOf && sameLexeme(chain.subject.word, chain.subject.language, entry.formOf)) ||
+          branchContains(branch, chain.subject) ||
+          sameSpelling(branch.root, chain.subject.word) ||
+          (chain.evidenceScopeId !== entry.evidenceScopeId &&
+            chain.links.some(
+              (link) =>
+                sameStageLanguage(terminal.stage, link.language) &&
+                (sameSpelling(terminal.form, link.form) ||
+                  Boolean(link.variants?.some((variant) => sameSpelling(terminal.form, variant))))
+            ))
+      )
+      evidence
+        .filter((chain) => chain.evidenceScopeId !== entry.evidenceScopeId)
+        .forEach((chain) => validateContinuationOrder(branch, chain))
+      enrichAncestryGraph({ branches: [branch] }, [
+        ...evidence.filter(
+          (chain) => !chain.links.some((link) => link.relation === 'compound_from')
+        ),
+        ...corroborationChains,
+      ])
+    }
+    const chainPositions = new Map<ParsedEtymChain, number>(
+      matchingWholeChains.map((item) => [item.chain, item.linkIndex])
+    )
+    let seenFormOf = false
+    let seenQuery = false
+    for (const stage of graph.postMerge ?? []) {
+      const isQueryStage =
+        sameSpelling(stage.form, query.word) &&
+        (lexicalLanguageName(stage.stage) === query.language ||
+          sameStageLanguage(stage.stage, `Modern ${query.language}`))
+      if (isQueryStage) {
+        if (seenQuery)
+          throw new Error('Schema validation failed: post-merge ancestry is not source-attested')
+        seenQuery = true
+        continue
+      }
+      if (entry.formOf && sameLexeme(stage.form, stage.stage, entry.formOf)) {
+        if (seenQuery || seenFormOf)
+          throw new Error('Schema validation failed: post-merge ancestry is not source-attested')
+        seenFormOf = true
+        continue
+      }
+      if (seenQuery || seenFormOf)
+        throw new Error('Schema validation failed: post-merge ancestry is not source-attested')
+      let matched = false
+      for (const item of matchingWholeChains) {
+        const prevIndex = chainPositions.get(item.chain)!
+        const nextIndex = item.chain.links.findIndex(
+          (link, index) =>
+            index < prevIndex &&
+            isWholeLink(link) &&
+            sameStageLanguage(link.language, stage.stage) &&
+            matchesHistoricalMergeForm(link, stage.form)
+        )
+        if (nextIndex >= 0) {
+          chainPositions.set(item.chain, nextIndex)
+          matched = true
+        }
+      }
+      if (!matched)
+        throw new Error('Schema validation failed: post-merge ancestry is not source-attested')
+    }
+    enrichAncestryGraph({ branches: [], postMerge: graph.postMerge }, [
+      ...wholeChains.filter(
+        (chain) => !chain.links.some((link) => link.relation === 'compound_from')
+      ),
+      ...corroborationChains,
+    ])
   } else {
     if (
       sourceWasei &&
@@ -851,7 +1047,8 @@ function enrichScopedHistory(
           !chain.subject ||
           sameLexeme(chain.subject.word, chain.subject.language, query) ||
           (entry.formOf && sameLexeme(chain.subject.word, chain.subject.language, entry.formOf)) ||
-          branchContains(branch, chain.subject)
+          branchContains(branch, chain.subject) ||
+          sameSpelling(branch.root, chain.subject.word)
       )
       evidence
         .filter((chain) => chain.evidenceScopeId !== entry.evidenceScopeId)
@@ -865,21 +1062,23 @@ function enrichScopedHistory(
       const wholeLinks = evidence
         .filter((chain) => !chain.links.some((link) => link.relation === 'compound_from'))
         .flatMap((chain) => chain.links)
-      for (const stage of branch.stages) {
-        const component = compounds.some((chain) =>
-          chain.links.some((link) =>
-            sameLexeme(stage.form, stage.stage, { word: link.form, language: link.language })
+      if (!graph.mergePoint && graph.branches.length === 1) {
+        for (const stage of branch.stages) {
+          const component = compounds.some((chain) =>
+            chain.links.some((link) =>
+              sameLexeme(stage.form, stage.stage, { word: link.form, language: link.language })
+            )
           )
-        )
-        if (
-          component &&
-          !wholeLinks.some((link) =>
-            sameLexeme(stage.form, stage.stage, { word: link.form, language: link.language })
+          if (
+            component &&
+            !wholeLinks.some((link) =>
+              sameLexeme(stage.form, stage.stage, { word: link.form, language: link.language })
+            )
           )
-        )
-          throw new Error(
-            'Schema validation failed: component evidence cannot establish whole-word ancestry'
-          )
+            throw new Error(
+              'Schema validation failed: component evidence cannot establish whole-word ancestry'
+            )
+        }
       }
     }
     enrichAncestryGraph({ branches: [], postMerge: graph.postMerge }, [
@@ -1081,11 +1280,12 @@ function finalizeHistories(result: EtymologyResult, researchContext: ResearchCon
     const counterparts = normalizeScriptTargets(entry?.counterparts)
     if (counterparts.length) history.counterparts = counterparts
     else delete history.counterparts
-    const sourceRecord = mainSourceRecords(researchContext.mainWord).find(
+    const mainSources = mainSourceRecords(researchContext.mainWord)
+    const sourceRecord = mainSources.find(
       (record) =>
         record.provider === source &&
         (!entry?.sourceTitle ||
-          sourceSpelling(record, researchContext.mainWord.word) === entry.sourceTitle)
+          sourceSpelling(record, researchContext.mainWord.word, mainSources) === entry.sourceTitle)
     )
     const cannotEstablishAncestry =
       source === 'multilingualDictionary' ||

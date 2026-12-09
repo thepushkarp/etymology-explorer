@@ -2,7 +2,7 @@ import { CONFIG } from './config'
 import { fetchWithTimeout } from './fetchUtils'
 import { logSourceFailure } from './logEvents'
 import type { LanguageCode } from './languages'
-import { canonicalizeWord } from './orthography'
+import { canonicalizeWord, publisherTitle } from './orthography'
 import { decodeHtmlEntities } from './sourceText'
 import type { SourceData, SourceFamilyId, SourceProviderId } from './types'
 import { cleanWiktionaryHtml, type WiktionaryEntryGroup } from './wiktionaryEntryGroups'
@@ -169,7 +169,8 @@ function result(
   language: LanguageCode,
   url: string,
   groups: WiktionaryEntryGroup[],
-  evidenceRole: 'etymology' | 'lexical' = 'etymology'
+  evidenceRole: 'etymology' | 'lexical' = 'etymology',
+  resolvedWord = word
 ): SpecialistSourceResult[] {
   if (!groups.length) return []
   if (!groups.some((entry) => entry.sections.length)) evidenceRole = 'lexical'
@@ -185,7 +186,7 @@ function result(
         sourceFamily,
         evidenceRole,
         requestedWord: word,
-        resolvedWord: word,
+        resolvedWord,
         entryGroups: groups.map((entry) => ({ ...entry, sourceUrl: entry.sourceUrl ?? url })),
       },
     },
@@ -228,6 +229,43 @@ function trustedLink(href: string | undefined, origin: string, pathPrefix: strin
     : null
 }
 
+const AHD_INLINE_TAGS = new Set(['font', 'i', 'b', 'em', 'strong', 'u', 'small', 'span'])
+
+function ahdPlain(html: string): string {
+  // American Heritage wraps individual diacritic characters in inline phrasing
+  // tags (e.g. <i>Cr<font face="Minion New">ī</font>stes</i>). Walk parsed
+  // elements so inline tags unwrap cleanly without splitting words.
+  const root = elements(html)
+  const parts: string[] = []
+  const visit = (parent: Element) => {
+    const unwrap = Boolean(parent.tag) && AHD_INLINE_TAGS.has(parent.tag)
+    if (parent.tag && !unwrap) parts.push(html.slice(parent.start, parent.body))
+    let cursor = parent.body
+    for (const child of parent.children) {
+      if (child.start > cursor) parts.push(html.slice(cursor, child.start))
+      visit(child)
+      cursor = child.end
+    }
+    if (cursor < parent.end) {
+      const tail = html.slice(cursor, parent.end)
+      if (unwrap) {
+        const closeIndex = tail.endsWith('>') ? tail.lastIndexOf('</') : -1
+        const isClosingTag =
+          closeIndex >= 0 &&
+          tail
+            .slice(closeIndex + 2, -1)
+            .trim()
+            .toLowerCase() === parent.tag
+        parts.push(isClosingTag ? tail.slice(0, closeIndex) : tail)
+      } else {
+        parts.push(tail)
+      }
+    }
+  }
+  visit(root)
+  return plain(parts.join(''))
+}
+
 async function fetchAhd(word: string, signal?: AbortSignal): Promise<SpecialistSourceResult[]> {
   const url = `https://ahdictionary.com/word/search.html?q=${encodeURIComponent(word)}`
   const html = await page(url, signal)
@@ -235,19 +273,37 @@ async function fetchAhd(word: string, signal?: AbortSignal): Promise<SpecialistS
   const root = elements(html)
   const container = all(root, (node) => node.attributes.id === 'results')[0]
   if (!container) return []
+  const attestedHeadwords = new Set<string>()
   const groups = all(container, (node) => node.tag === 'table').flatMap((node) => {
     const title = all(node, (child) => hasClass(child, 'rtseg'))[0]
     const bold = title && all(title, (child) => child.tag === 'b')[0]
-    if (!bold || !exact(headword(fragment(html, bold)).replace(/·/g, ''), word)) return []
+    if (!bold) return []
+    const rawHeadword = publisherTitle(
+      ahdPlain(
+        fragment(html, bold).replace(/<(?:sup|ei)\b[^>]*>[\s\S]*?<\/(?:sup|ei)>/gi, '')
+      ).replace(/·/g, '')
+    )
+    if (!exact(rawHeadword, word)) return []
     const id = all(node, (child) => child.tag === 'a' && Boolean(child.attributes.name))[0]
       ?.attributes.name
     if (!id) return []
+    attestedHeadwords.add(rawHeadword)
     const etymology = all(node, (child) => hasClass(child, 'etyseg'))
-      .map((child) => plain(fragment(html, child)))
+      .map((child) => ahdPlain(fragment(html, child)))
       .join('\n')
-    return [group(id, plain(fragment(html, bold)), plain(fragment(html, node)), etymology)]
+    return [group(id, ahdPlain(fragment(html, bold)), ahdPlain(fragment(html, node)), etymology)]
   })
-  return result('americanHeritage', 'americanHeritage', word, 'en', url, groups)
+  const resolvedWord = attestedHeadwords.size === 1 ? [...attestedHeadwords][0] : word
+  return result(
+    'americanHeritage',
+    'americanHeritage',
+    word,
+    'en',
+    url,
+    groups,
+    'etymology',
+    resolvedWord
+  )
 }
 
 async function fetchDeMauro(word: string, signal?: AbortSignal): Promise<SpecialistSourceResult[]> {

@@ -256,6 +256,16 @@ export async function GET(request: NextRequest) {
         entry.attemptedLanguages?.includes(hint)
       )
     }
+    function settledAbsence(entry: WordEntry | undefined, isStale: boolean | undefined) {
+      return (
+        !!hint &&
+        !!entry &&
+        !entry.entries[hint] &&
+        !hintedFailure(entry) &&
+        !isStale &&
+        !!entry.attemptedLanguages?.includes(hint)
+      )
+    }
     const coolingResponse = (entry: WordEntry | undefined) => {
       const cooldown = recoveryRequested(entry)
         ? failureCooldown(entry, hint ?? undefined)
@@ -282,14 +292,7 @@ export async function GET(request: NextRequest) {
         after(() => incrCounter('cache_hit'))
         return respond.result(oldEntry, { cached: true, identity })
       }
-      if (
-        hint &&
-        (!['ja', 'hi', 'ur', 'sa'].includes(hint) ||
-          oldEntry.revision >= CONFIG.pipelineRevision) &&
-        !hintedFailure(oldEntry) &&
-        oldEntry.attemptedLanguages?.includes(hint)
-      )
-        return noSources(knownOffers)
+      if (settledAbsence(oldEntry, cached?.stale)) return noSources(knownOffers)
     }
     const checkedRequestedNegative = !alias && !refresh && !recoveringSavedFailure
     const [requestedNegative, costMode] = await Promise.all([
@@ -435,14 +438,7 @@ export async function GET(request: NextRequest) {
     if (canonicalCooldown) return canonicalCooldown
     if (oldEntry && settledHintRetry(oldEntry))
       return respond.result(oldEntry, { cached: true, identity })
-    if (
-      hint &&
-      !oldEntry?.entries[hint] &&
-      !hintedFailure(oldEntry) &&
-      !refresh &&
-      oldEntry?.attemptedLanguages?.includes(hint)
-    )
-      return noSources(knownOffers)
+    if (!refresh && settledAbsence(oldEntry, cached?.stale)) return noSources(knownOffers)
     const negative =
       !recoveringSavedFailure &&
       !(checkedRequestedNegative && normalizedWord === requestedWord && hint === initialHint)
@@ -490,8 +486,8 @@ export async function GET(request: NextRequest) {
       try {
         request.signal.throwIfAborted()
         // Merge the latest durable generation after acquiring the word lock.
-        const latest =
-          (await getCachedEntry(normalizedWord, { durableOnly: true }))?.entry ?? oldEntry
+        const latestCached = (await getCachedEntry(normalizedWord, { durableOnly: true })) ?? cached
+        const latest = latestCached?.entry ?? oldEntry
         if (latest && settledHintRetry(latest)) return { kind: 'result', result: latest }
         const recovering = recoveryRequested(latest)
         const cooldown = recovering ? failureCooldown(latest, hint) : undefined
@@ -505,7 +501,7 @@ export async function GET(request: NextRequest) {
           return { kind: 'result', result: await registerSpellings(latest) }
         }
         knownOffers = normalizeScriptTargets([...knownOffers, ...(latest?.otherScripts ?? [])])
-        if (hint && !refresh && !recovering && latest?.attemptedLanguages?.includes(hint)) {
+        if (!refresh && !recovering && settledAbsence(latest, latestCached?.stale)) {
           return { kind: 'no_sources', otherScripts: knownOffers }
         }
         const onlyLanguage =

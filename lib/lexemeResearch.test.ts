@@ -200,13 +200,13 @@ test('a later variant retains its own binding when its target was already resear
       const query = url.searchParams.get('titles')!
       return Response.json({
         query: {
-          redirects: query === 'beta' ? [{ from: 'beta', to: 'alpha' }] : [],
+          redirects: query === 'colour' ? [{ from: 'colour', to: 'Color' }] : [],
           pages: [
             {
-              title: 'alpha',
+              title: 'Color',
               ns: 0,
               extract: 'An independent encyclopedic description.',
-              fullurl: 'https://en.wikipedia.org/wiki/alpha',
+              fullurl: 'https://en.wikipedia.org/wiki/Color',
             },
           ],
         },
@@ -214,22 +214,24 @@ test('a later variant retains its own binding when its target was already resear
     }
     return new Response('', { status: 404 })
   })
-  const research = context('alpha beta')
+  const research = context('color colour')
   const budget = new SourceFetchBudget(32)
   const session = createLexemeResearchSession({ budget, exaBudgetClient: null })
   await expandLexemes(research, budget, undefined, session)
   expect(
-    research.rootResearch.some((root) => root.root === 'alpha' && root.relationship === 'component')
+    research.rootResearch.some((root) => root.root === 'color' && root.relationship === 'component')
   ).toBe(true)
   expect(
     research.rootResearch.some(
       (root) =>
-        root.root === 'alpha' && root.relationship === 'redirect' && root.variantOf?.word === 'beta'
+        root.root === 'Color' &&
+        root.relationship === 'redirect' &&
+        root.variantOf?.word === 'colour'
     )
   ).toBe(true)
   expect(
     requests.filter(
-      (url) => url.hostname === 'en.wikipedia.org' && url.searchParams.get('titles') === 'alpha'
+      (url) => url.hostname === 'en.wikipedia.org' && url.searchParams.get('titles') === 'color'
     )
   ).toHaveLength(1)
 })
@@ -522,3 +524,106 @@ test.each([
     expect(requests.filter((u) => u.hostname === 'en.wiktionary.org')).toHaveLength(count)
   }
 )
+
+test('capitalized compound components fetch their exact Wiktionary title, bind continuation, and skip Wikipedia', async () => {
+  const wiktionaryPage = (title: string, body: string) =>
+    Response.json({
+      parse: {
+        title,
+        redirects: [],
+        text: `<h2 id="English">English</h2><h3 id="Etymology">Etymology</h3><p>${body}</p><h3 id="Noun">Noun</h3><p><strong class="headword" lang="en">${title}</strong></p><ol><li>A definition.</li></ol>`,
+        tocdata: {
+          sections: [
+            { index: '1', line: 'English', anchor: 'English', hLevel: 2, number: '1' },
+            { index: '2', line: 'Etymology', anchor: 'Etymology', hLevel: 3, number: '1.1' },
+            { index: '3', line: 'Noun', anchor: 'Noun', hLevel: 3, number: '1.2' },
+          ],
+        },
+      },
+    })
+  const requests = serve((url) => {
+    if (url.hostname === 'en.wiktionary.org') {
+      const page = url.searchParams.get('page')
+      if (page === 'Christ') return wiktionaryPage('Christ', 'From Old English Crist.')
+      if (page === 'christ') return wiktionaryPage('christ', 'Alternative letter-case form.')
+      if (page === '-mas') return wiktionaryPage('-mas', 'From Old English mæsse.')
+    }
+    return new Response('', { status: 404 })
+  })
+  const budget = new SourceFetchBudget(32)
+  const session = createLexemeResearchSession({ budget, exaBudgetClient: null })
+  // An earlier lowercase lookup must not hide the capitalized component lookup.
+  await session.lookup({ word: 'christ', language: 'en' })
+  const research: ResearchContext = {
+    language: 'en',
+    mainWord: { word: 'christmas', etymonline: null, wiktionary: null, sources: [] },
+    entryContexts: [
+      {
+        id: 'history:christmas',
+        source: 'wiktionary',
+        heading: 'Etymology 1',
+        sourceTitle: 'Christmas',
+        text: 'From Christ + -mas.',
+        etymologyText: 'From Christ + -mas.',
+        sectionHeadings: ['Proper noun'],
+        evidenceScopeId: 'scope:christmas',
+        sourceUrl: 'https://en.wiktionary.org/wiki/Christmas',
+        entryKind: 'lemma',
+      },
+    ],
+    parsedChains: [
+      {
+        source: 'wiktionary',
+        provider: 'wiktionary',
+        word: 'Christmas',
+        historyId: 'history:christmas',
+        evidenceScopeId: 'scope:christmas',
+        subject: { word: 'Christmas', language: 'English' },
+        links: [
+          {
+            language: 'English',
+            form: 'Christ',
+            relation: 'compound_from',
+            rawSnippet: 'Christ + -mas',
+            isReconstructed: false,
+          },
+          {
+            language: 'English',
+            form: '-mas',
+            relation: 'compound_from',
+            rawSnippet: 'Christ + -mas',
+            isReconstructed: false,
+          },
+        ],
+      },
+    ],
+    rootResearch: [],
+    identifiedRoots: [],
+    relatedResearch: [],
+    totalSourcesFetched: 0,
+  }
+  await expandLexemes(research, budget, undefined, session)
+  expect(
+    requests.some(
+      (url) => url.hostname === 'en.wiktionary.org' && url.searchParams.get('page') === 'Christ'
+    )
+  ).toBe(true)
+  expect(
+    requests.some(
+      (url) => url.hostname === 'en.wikipedia.org' && url.searchParams.get('titles') === 'christ'
+    )
+  ).toBe(true) // only from the earlier standalone lowercase lookup, not from Christ component
+  expect(
+    requests.filter(
+      (url) => url.hostname === 'en.wikipedia.org' && url.searchParams.get('titles') === '-mas'
+    )
+  ).toHaveLength(0)
+  expect(
+    research.parsedChains?.some(
+      (chain) =>
+        chain.historyId === 'history:christmas' &&
+        chain.subject?.word === 'Christ' &&
+        chain.links.some((link) => link.language === 'Old English' && link.form === 'Crist')
+    )
+  ).toBe(true)
+})

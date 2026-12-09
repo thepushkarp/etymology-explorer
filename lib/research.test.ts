@@ -1107,3 +1107,54 @@ test('research failure after root extraction retains billed usage for route acco
     else process.env.OPENROUTER_API_KEY = previousKey
   }
 })
+
+test('extraRoots binds unambiguous base-word etymologies into parsed chains and lexicalGraph scopes', async () => {
+  const wiktPage = (title: string, etymology: string, extraBody = '') =>
+    Response.json({
+      parse: {
+        title,
+        redirects: [],
+        text: `<h2 id="English">English</h2><h3 id="Etymology">Etymology</h3><p>${etymology}</p><h3 id="Verb">Verb</h3><p>${extraBody || 'A definition.'}</p>`,
+        tocdata: {
+          sections: [
+            { index: '1', line: 'English', anchor: 'English', level: '2', number: '1' },
+            { index: '2', line: 'Etymology', anchor: 'Etymology', level: '3', number: '1.1' },
+            { index: '3', line: 'Verb', anchor: 'Verb', level: '3', number: '1.2' },
+          ],
+        },
+      },
+    })
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input)
+    const kvUrl = process.env.KV_REST_API_URL
+    if (kvUrl && url.startsWith(kvUrl)) return upstashMissResponse(init)
+    if (url.includes('en.wiktionary.org/w/api.php')) {
+      const page = new URL(url).searchParams.get('page')
+      if (page === 'performative') return wiktPage('performative', 'From perform + -ative.')
+      if (page === 'perform')
+        return wiktPage(
+          'perform',
+          'From Middle English parformen, from Anglo-Norman performer, from Frankish *frummjan, from Proto-Germanic *frumjaną, from Proto-Indo-European *promo-.',
+          'Quotation mentioning from Latin turbo.'
+        )
+      if (page === '-ative') return wiktPage('-ative', 'From -ate + -ive.')
+    }
+    return new Response('', { status: 404 })
+  }) as typeof fetch
+
+  const context = await conductAgenticResearch('performative', { language: 'en' })
+  const performChain = context.parsedChains?.find(
+    (chain) => chain.subject?.word === 'perform' && chain.subject.language === 'English'
+  )
+  expect(performChain).toBeDefined()
+  expect(performChain!.links.map(({ language, form }) => [language, form])).toEqual([
+    ['Middle English', 'parformen'],
+    ['Anglo-Norman', 'performer'],
+    ['Frankish', '*frummjan'],
+    ['Proto-Germanic', '*frumjaną'],
+    ['Proto-Indo-European', '*promo-'],
+  ])
+  expect(context.lexicalGraph?.histories[0].evidenceScopeIds).toContain(
+    performChain!.evidenceScopeId!
+  )
+})

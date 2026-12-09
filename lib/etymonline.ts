@@ -1,4 +1,4 @@
-import { canonicalizeWord, sameSpelling } from './orthography'
+import { canonicalizeWord, publisherTitle, sameSpelling } from './orthography'
 import type { SourceData, SourceFetchOutcome } from './types'
 import { decodeHtmlEntities, preserveLinguisticNotation } from './sourceText'
 import { fetchWithTimeout } from './fetchUtils'
@@ -60,12 +60,18 @@ function parseEtymonlineHtml(word: string, html: string, recovered: boolean): So
     if (text && ETYMOLOGY_SIGNALS.test(text)) entries.push({ heading: word, text })
   }
   if (!entries.length) return null
+  const attestedHeadwords = new Set(
+    entries
+      .map((entry) => publisherTitle(entryWord(entry.heading)))
+      .filter((form) => sameSpelling(form, word))
+  )
+  const resolvedWord = attestedHeadwords.size === 1 ? [...attestedHeadwords][0] : word
   const url = `https://www.etymonline.com/word/${encodeURIComponent(word)}`
   return {
     text: entries.map((entry) => entry.text).join('\n\n'),
     url,
     requestedWord: word,
-    resolvedWord: word,
+    resolvedWord,
     language: 'en',
     lexicalLanguage: 'English',
     sourceFamily: 'etymonline',

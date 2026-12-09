@@ -163,3 +163,42 @@ test('parses Merriam-Webster opening Etymology clauses, First Known Use dates, a
   ])
   expect(formatParsedChainsForPrompt([{ ...chain, corroborationOnly: true }])).toBe('')
 })
+
+test('parses Etymology prefix followed by From without dropping the opening donor', () => {
+  const chain = parseDictionaryText(
+    'Etymology: From Old English Crīstes mæsse, from Crist.',
+    'Christmas',
+    'americanHeritage'
+  )
+  expect(chain.links.map(({ language, form }) => [language, form])).toEqual([
+    ['Old English', 'Crīstes'],
+  ])
+})
+
+test('parses Anglo-Norman, Frankish, and attached parenthetical endings like Chrīst(us)', () => {
+  const perform = parseDictionaryText(
+    'From Middle English parformen, from Anglo-Norman performer, from Frankish *frummjan, from Proto-Germanic *frumjaną, from Proto-Indo-European *promo-.',
+    'perform',
+    'wiktionary'
+  )
+  expect(perform.links.map(({ language, form }) => [language, form])).toEqual([
+    ['Middle English', 'parformen'],
+    ['Anglo-Norman', 'performer'],
+    ['Frankish', '*frummjan'],
+    ['Proto-Germanic', '*frumjaną'],
+    ['Proto-Indo-European', '*promo-'],
+  ])
+
+  const christ = parseDictionaryText(
+    'From Old English Crist, from Latin Chrīst(us), from Ancient Greek Χρῑστός.',
+    'Christ',
+    'wiktionary'
+  )
+  const latin = christ.links.find((link) => link.language === 'Latin')
+  expect(latin).toMatchObject({
+    language: 'Latin',
+    form: 'Chrīstus',
+    variants: ['Chrīst'],
+  })
+  expect(latin?.meaning).toBeUndefined()
+})

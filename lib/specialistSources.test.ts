@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from 'bun:test'
 import { parseDiscoveredSpecialist, SPECIALIST_PROVIDERS } from './specialistSources'
+import { parseDictionaryText } from './etymologyParser'
 import { SourceFetchBudget } from './sourceFetchBudget'
 
 const originalFetch = globalThis.fetch
@@ -268,4 +269,23 @@ test('DLE suggestions cannot admit a misspelled word as a lexical entry', async 
       '<article><p>La palabra maarena no está en el Diccionario.</p><a href="/macarena">macareno, macarena</a></article>'
   )
   expect(await provider('dle').fetch('maarena')).toEqual([])
+})
+
+test('AHD unwraps inline diacritic tags and preserves attested capitalized headwords', async () => {
+  serve(
+    () =>
+      '<div id="results"><table><tr><td><a name="C1"/><div class="rtseg"><b><font>Christ·mas</font></b></div><div class="etyseg">[Middle English<span> </span><i>Cristemas</i>, from<span> </span>Old English<span> </span><i>Cr<font face="Minion New">ī</font>stes mæsse</i>.]</div></td></tr></table></div>'
+  )
+  const [record] = await provider('americanHeritage').fetch('christmas')
+  expect(record.data.resolvedWord).toBe('Christmas')
+  expect(record.data.entryGroups?.[0].etymologyText).toContain('Old English Crīstes mæsse')
+  expect(record.data.entryGroups?.[0].etymologyText).not.toContain('Cr ī stes')
+  const parsed = parseDictionaryText(
+    record.data.entryGroups?.[0].etymologyText ?? '',
+    'Christmas',
+    'americanHeritage'
+  )
+  expect(parsed.links.map(({ language, form }) => [language, form])).toEqual([
+    ['Old English', 'Crīstes'],
+  ])
 })

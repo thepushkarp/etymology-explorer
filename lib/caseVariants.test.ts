@@ -143,3 +143,271 @@ test('a quotation, a cross-language link or a mismatched title cannot retire a h
     expect(result.histories.every((h) => !h.spellingVariants)).toBe(true)
   }
 })
+
+test('a capitalized-only Wiktionary entry aligns capitalized specialists without manufacturing a lowercase history', () => {
+  const wiktionary = source('Christmas', [
+    ['Etymology 1', '<p>From Middle English Cristemasse, from Old English Cristes mæsse.</p>'],
+    ['Proper noun', '<li>A Christian holiday.</li>'],
+    ['Etymology 2', '<p>Short for Jiminy Christmas.</p>'],
+    ['Noun', '<li>An exclamation of surprise.</li>'],
+  ])
+  const ahd: SourceRecord = {
+    provider: 'americanHeritage',
+    sourceFamily: 'americanHeritage',
+    evidenceRole: 'etymology',
+    data: {
+      text: 'Christ·mas [Middle English Cristemas, from Old English Crīstes mæsse.]',
+      url: 'https://ahdictionary.com/word/search.html?q=christmas',
+      requestedWord: 'christmas',
+      resolvedWord: 'Christmas',
+      entryGroups: [
+        {
+          index: 'C1',
+          number: 'C1',
+          heading: 'Christ·mas',
+          anchor: 'C1',
+          level: 2,
+          text: 'Christ·mas [Middle English Cristemas, from Old English Crīstes mæsse.]',
+          etymologyText: '[Middle English Cristemas, from Old English Crīstes mæsse.]',
+          sections: [],
+        },
+      ],
+    },
+  }
+  const wikipedia: SourceRecord = {
+    provider: 'wikipedia',
+    sourceFamily: 'wikipedia',
+    evidenceRole: 'context',
+    data: {
+      text: 'Christmas is an annual festival.',
+      url: 'https://en.wikipedia.org/wiki/Christmas',
+      requestedWord: 'christmas',
+      resolvedWord: 'Christmas',
+    },
+  }
+  const context: ResearchContext = {
+    language: 'en',
+    mainWord: {
+      word: 'christmas',
+      etymonline: null,
+      wiktionary: null,
+      sources: [ahd, wikipedia, wiktionary],
+    },
+    rootResearch: [],
+    identifiedRoots: [],
+    relatedResearch: [],
+    totalSourcesFetched: 0,
+  }
+  scopeHistories(context)
+  expect(context.entryContexts?.map((entry) => [entry.source, entry.sourceTitle])).toEqual([
+    ['wiktionary', 'Christmas'],
+    ['wiktionary', 'Christmas'],
+  ])
+  const candidate = etymologyResult({ word: 'christmas', definition: 'Annual holiday' }, context)
+  candidate.histories[0].ancestryGraph = {
+    branches: [
+      {
+        root: 'Christmas',
+        stages: [
+          { stage: 'Old English', form: 'Cristes', note: 'Christ' },
+          { stage: 'Middle English', form: 'Cristemasse', note: 'Christmas Day' },
+        ],
+      },
+    ],
+  }
+  const result = finalizeResult(candidate, context)
+  expect(result.histories).toHaveLength(2)
+  expect(result.histories.every((history) => history.sourceTitle === 'Christmas')).toBe(true)
+  expect(
+    historyEntry(result)
+      .sources.map((s) => s.name)
+      .sort()
+  ).toEqual(['americanHeritage', 'wikipedia', 'wiktionary'])
+})
+
+test('an English historical compound with a synchronic surface analysis accepts both historical and surface merges', () => {
+  const wiktionary = source('Christmas', [
+    [
+      'Etymology 1',
+      '<p>From Middle English Cristemasse, from Old English Cristes mæsse. Analysable as <i lang="en">Christ</i> + <i lang="en">-mas</i>.</p>',
+    ],
+    ['Proper noun', '<li>A Christian holiday.</li>'],
+  ])
+  const context: ResearchContext = {
+    language: 'en',
+    mainWord: {
+      word: 'christmas',
+      etymonline: null,
+      wiktionary: null,
+      sources: [wiktionary],
+    },
+    rootResearch: [],
+    identifiedRoots: [],
+    relatedResearch: [],
+    totalSourcesFetched: 0,
+  }
+  scopeHistories(context)
+  const historyId = context.entryContexts![0].id
+  context.parsedChains!.push({
+    source: 'wiktionary',
+    provider: 'wiktionary',
+    word: 'Christ',
+    historyId,
+    evidenceScopeId: 'scope:continuation:English:christ:wiktionary:Etymology',
+    subject: { word: 'Christ', language: 'English' },
+    links: [
+      {
+        language: 'Old English',
+        form: 'Crist',
+        rawSnippet: 'from Old English Crist',
+        isReconstructed: false,
+      },
+      {
+        language: 'Latin',
+        form: 'Chrīstus',
+        variants: ['Chrīst'],
+        rawSnippet: 'from Latin Chrīst(us)',
+        isReconstructed: false,
+      },
+    ],
+  })
+  context.lexicalGraph!.histories[0].evidenceScopeIds.push(
+    'scope:continuation:English:christ:wiktionary:Etymology'
+  )
+
+  const historical = etymologyResult({ word: 'christmas', definition: 'Annual holiday' }, context)
+  historical.histories[0].ancestryGraph = {
+    branches: [
+      {
+        root: 'Crist',
+        stages: [
+          { stage: 'Latin', form: 'Chrīstus', note: 'anointed one' },
+          { stage: 'Old English', form: 'Crist', note: 'Christ' },
+        ],
+      },
+      {
+        root: 'mæsse',
+        stages: [{ stage: 'Old English', form: 'mæsse', note: 'mass' }],
+      },
+    ],
+    mergePoint: { form: 'Cristes mæsse', note: "Christ's mass" },
+    postMerge: [
+      { stage: 'Middle English', form: 'Cristemasse', note: 'Christmas Day' },
+      { stage: 'English', form: 'Christmas', note: 'holiday' },
+    ],
+  }
+  const finalizedHistorical = finalizeResult(historical, context)
+  expect(finalizedHistorical.ancestryGraph.mergePoint?.form).toBe('Cristes mæsse')
+  expect(finalizedHistorical.ancestryGraph.branches[0].stages[0].confidence).toBe('medium')
+  expect(finalizedHistorical.ancestryGraph.branches[0].stages[1].confidence).toBe('medium')
+  expect(finalizedHistorical.ancestryGraph.postMerge?.[0].confidence).toBe('medium')
+
+  const surface = etymologyResult({ word: 'christmas', definition: 'Annual holiday' }, context)
+  surface.histories[0].ancestryGraph = {
+    branches: [
+      {
+        root: 'Christ',
+        stages: [
+          { stage: 'Latin', form: 'Chrīstus', note: 'anointed one' },
+          { stage: 'Old English', form: 'Crist', note: 'Christ' },
+          { stage: 'English', form: 'Christ', note: 'Christ' },
+        ],
+      },
+      {
+        root: '-mas',
+        stages: [
+          { stage: 'Late Latin', form: 'missa', note: 'dismissal' },
+          { stage: 'English', form: '-mas', note: 'festival suffix' },
+        ],
+      },
+    ],
+    mergePoint: { form: 'Christmas', note: 'holiday' },
+  }
+  const finalizedSurface = finalizeResult(surface, context)
+  expect(finalizedSurface.ancestryGraph.mergePoint?.form).toBe('Christmas')
+  expect(finalizedSurface.ancestryGraph.branches[0].stages[0].confidence).toBe('medium')
+
+  const inventedMerge = etymologyResult(
+    { word: 'christmas', definition: 'Annual holiday' },
+    context
+  )
+  inventedMerge.histories[0].ancestryGraph = {
+    branches: [
+      {
+        root: 'Christ',
+        stages: [{ stage: 'English', form: 'Christ', note: 'Christ' }],
+      },
+      {
+        root: '-mas',
+        stages: [{ stage: 'English', form: '-mas', note: 'mass' }],
+      },
+    ],
+    mergePoint: { form: 'invented compound', note: 'unattested' },
+    postMerge: [{ stage: 'English', form: 'Christmas', note: 'holiday' }],
+  }
+  expect(() => finalizeResult(inventedMerge, context)).toThrow(
+    'compound merge lacks its source-attested identity'
+  )
+
+  const unattestedPostMerge = etymologyResult(
+    { word: 'christmas', definition: 'Annual holiday' },
+    context
+  )
+  unattestedPostMerge.histories[0].ancestryGraph = {
+    branches: structuredClone(historical.histories[0].ancestryGraph.branches),
+    mergePoint: { form: 'Cristes mæsse', note: "Christ's mass" },
+    postMerge: [
+      { stage: 'Middle English', form: 'Inventedmasse', note: 'unattested' },
+      { stage: 'English', form: 'Christmas', note: 'holiday' },
+    ],
+  }
+  expect(() => finalizeResult(unattestedPostMerge, context)).toThrow(
+    'post-merge ancestry is not source-attested'
+  )
+
+  const reversedPostMerge = etymologyResult(
+    { word: 'christmas', definition: 'Annual holiday' },
+    context
+  )
+  reversedPostMerge.histories[0].ancestryGraph = {
+    branches: structuredClone(historical.histories[0].ancestryGraph.branches),
+    mergePoint: { form: 'Cristes mæsse', note: "Christ's mass" },
+    postMerge: [
+      { stage: 'English', form: 'Christmas', note: 'holiday' },
+      { stage: 'Middle English', form: 'Cristemasse', note: 'Christmas Day' },
+    ],
+  }
+  expect(() => finalizeResult(reversedPostMerge, context)).toThrow(
+    'post-merge ancestry is not source-attested'
+  )
+
+  const unattestedBranch = etymologyResult(
+    { word: 'christmas', definition: 'Annual holiday' },
+    context
+  )
+  unattestedBranch.histories[0].ancestryGraph = {
+    branches: [
+      {
+        root: 'invented',
+        stages: [{ stage: 'Old English', form: 'invented', note: 'unattested' }],
+      },
+      {
+        root: 'mæsse',
+        stages: [{ stage: 'Old English', form: 'mæsse', note: 'mass' }],
+      },
+    ],
+    mergePoint: { form: 'Cristes mæsse', note: "Christ's mass" },
+    postMerge: [{ stage: 'English', form: 'Christmas', note: 'holiday' }],
+  }
+  expect(() => finalizeResult(unattestedBranch, context)).toThrow(
+    'ancestry branch is not an attested component'
+  )
+
+  const missingMerge = etymologyResult({ word: 'christmas', definition: 'Annual holiday' }, context)
+  missingMerge.histories[0].ancestryGraph = {
+    branches: structuredClone(historical.histories[0].ancestryGraph.branches),
+  }
+  expect(() => finalizeResult(missingMerge, context)).toThrow(
+    'compound merge lacks its source-attested identity'
+  )
+})

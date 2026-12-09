@@ -16,4 +16,10 @@ describe('synthesis prompts', () => {
     expect(buildSystemPrompt('pt')).toContain('neutral Portuguese')
     expect(buildSystemPrompt('es')).not.toContain('PORTUGUESE')
   })
+
+  test('instructs covering everyday contemporary senses alongside specialist senses', () => {
+    const prompt = buildSystemPrompt('en')
+    expect(prompt).toContain('Dictionary sense order is not modern frequency')
+    expect(prompt).toContain('everyday or colloquial contemporary sense')
+  })
 })
