@@ -8,6 +8,8 @@ plain-text bullet under a `###` group. `Unreleased` appears only in beta builds.
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-10
+
 ### Fixed
 
 - Fix capitalized-only English headwords such as Christmas failing in English by aligning attested dictionary headword casing, unwrapping inline American Heritage diacritic tags, resolving capitalized compound components, allowing historical compound merges alongside synchronic surface analyses, and checking capitalized titles during auto lookup.
