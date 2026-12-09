@@ -671,6 +671,105 @@ function bindContinuation(
   }
 }
 
+/** Bind a single-history root's parsed etymology onto the parent history that derived from it. */
+function bindRootContinuation(
+  context: ResearchContext,
+  owner: ResearchEntryContext,
+  result: LexemeLookupResult
+): boolean {
+  const language = languageFromName(result.lexeme.language)
+  const preferred = primarySource(result.sources, language)
+  const candidates = [
+    ...(preferred ? [preferred] : []),
+    ...result.sources.filter((source) => source !== preferred),
+  ]
+  for (const source of candidates) {
+    if (sourceEvidenceRole(source) !== 'etymology' || source.data.entryGroups?.length !== 1)
+      continue
+    if (
+      [source.data.requestedWord, source.data.resolvedWord].some(
+        (word) => word && canonicalizeWord(word) !== canonicalizeWord(result.lexeme.word)
+      ) ||
+      (source.data.lexicalLanguage &&
+        lexicalLanguageName(source.data.lexicalLanguage) !==
+          lexicalLanguageName(result.lexeme.language))
+    )
+      continue
+    if (
+      language &&
+      deriveEntryContexts(result.lexeme.word, language, source.provider, source.data, null)
+        .length !== 1
+    )
+      continue
+    const group = source.data.entryGroups[0]
+    const scope = `scope:continuation:${researchLexemeKey(result.lexeme)}:${source.provider}:${group.anchor}`
+    if (
+      context.parsedChains?.some(
+        (chain) => chain.historyId === owner.id && chain.evidenceScopeId === scope
+      )
+    )
+      return false
+    const rawEtymology = group.etymologyText?.trim()
+    const entry: ResearchEntryContext = {
+      id: owner.id,
+      source: source.provider,
+      heading: group.heading,
+      text: rawEtymology ? `Etymology: ${rawEtymology}` : group.text,
+      etymologyText: group.etymologyText,
+      sectionHeadings: group.sections.map((section) => section.heading),
+      evidenceScopeId: scope,
+      sourceUrl: group.sourceUrl ?? source.data.url,
+      entryKind: 'lemma',
+    }
+    const rootLexeme = {
+      word: result.lexeme.word,
+      language: lexicalLanguageName(result.lexeme.language),
+    }
+    const chains = entryChains(entry, result.lexeme.word)
+      .filter((chain) => chain.links.length > 0)
+      .map((chain) => ({
+        ...chain,
+        subject: chain.subject ?? rootLexeme,
+      }))
+    if (!chains.length) continue
+    // Anchor the derived root node under the parent history so buildLexicalResearchGraph
+    // can attach its continuation chain and include its evidence scope.
+    const alreadyAnchored = (context.parsedChains ?? []).some(
+      (chain) =>
+        chain.historyId === owner.id &&
+        chain.links.some(
+          (link) =>
+            canonicalizeWord(link.form) === canonicalizeWord(rootLexeme.word) &&
+            lexicalLanguageName(link.language) === rootLexeme.language
+        )
+    )
+    const anchorChain: ParsedEtymChain[] = alreadyAnchored
+      ? []
+      : [
+          {
+            source: owner.source,
+            provider: owner.source,
+            word: context.mainWord.word,
+            historyId: owner.id,
+            evidenceScopeId: owner.evidenceScopeId,
+            sourceUrl: owner.sourceUrl,
+            links: [
+              {
+                language: rootLexeme.language,
+                form: rootLexeme.word,
+                relation: 'derived_from',
+                rawSnippet: `From ${rootLexeme.word}`,
+                isReconstructed: false,
+              },
+            ],
+          },
+        ]
+    context.parsedChains = [...(context.parsedChains ?? []), ...anchorChain, ...chains]
+    return true
+  }
+  return false
+}
+
 export async function expandLexemes(
   context: ResearchContext,
   budget: SourceFetchBudget,
@@ -1324,13 +1423,14 @@ export async function conductAgenticResearch(
         new Set(extractRootsCpu(normalizedWord, entry.text, null, [])),
       ])
     )
+    let boundExtraRoots = false
     for (const result of extraRoots) {
       recordLookup(context, result)
       const owners = (context.entryContexts ?? []).filter((entry) =>
         entryCpuRoots.get(entry.id)?.has(result.lexeme.word)
       )
       const bindings = owners.length ? owners : [undefined]
-      for (const owner of bindings)
+      for (const owner of bindings) {
         context.rootResearch.push(
           rootLookup(result, {
             lexeme: result.lexeme,
@@ -1338,12 +1438,22 @@ export async function conductAgenticResearch(
             parentHistoryId: owner?.id,
           })
         )
+        if (owner && bindRootContinuation(context, owner, result)) boundExtraRoots = true
+      }
       emitProgress(progress, {
         type: 'root_research',
         root: result.lexeme.word,
         source: result.sources.map((source) => source.provider).join('+'),
         status: lexicalSourceRecords(result.sources).length ? 'complete' : 'failed',
       })
+    }
+    if (boundExtraRoots) {
+      context.lexicalGraph = buildLexicalResearchGraph(
+        normalizedWord,
+        language,
+        context.entryContexts ?? [],
+        context.parsedChains ?? []
+      )
     }
     if (language === 'en') {
       const sources = mainSourceRecords(context.mainWord)

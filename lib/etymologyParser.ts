@@ -100,6 +100,8 @@ const KNOWN_LANGUAGES = [
   'Middle English',
   'Old English',
   'Old French',
+  'Anglo-Norman',
+  'Frankish',
   'Old Norse',
   'Old High German',
   'Middle High German',
@@ -231,6 +233,7 @@ const MEANING_PATTERNS = [
   /\(([^)]+)\)/, // parenthesized
 ]
 const FORM_PATTERN = new RegExp(`^(${HISTORICAL_FORM})(?=$|[\\s,.;:"“”()])`, 'u')
+const ATTACHED_ENDING_PATTERN = /^\(([\p{L}\p{M}]+)\)/u
 const PHRASE_FORM_PATTERN = new RegExp(
   `^phrase\\s+(${HISTORICAL_FORM}(?:\\s+${HISTORICAL_FORM})*)(?=$|[,.;:"“”()])`,
   'iu'
@@ -328,12 +331,27 @@ function parseSegment(segment: string, sourceSnippet: string): ParsedEtymLink | 
 
   // Extract form from the text after the language name
   const phrase = afterLang.match(PHRASE_FORM_PATTERN)
-  const form = phrase?.[1] ?? (/^phrase\b/i.test(afterLang) ? undefined : extractForm(afterLang))
-  if (!form) return null
+  const baseForm =
+    phrase?.[1] ?? (/^phrase\b/i.test(afterLang) ? undefined : extractForm(afterLang))
+  if (!baseForm) return null
+
+  let form = baseForm
+  let consumedLength = phrase ? phrase[0].length : baseForm.length
+  const extraVariants: string[] = []
+  // Handle attached inflectional endings like Latin "Chrīst(us)" without treating "(us)" as a gloss.
+  if (!phrase) {
+    const ending = afterLang.slice(consumedLength).match(ATTACHED_ENDING_PATTERN)
+    if (ending) {
+      form = `${baseForm}${ending[1]}`
+      extraVariants.push(baseForm)
+      consumedLength += ending[0].length
+    }
+  }
 
   // Only source-explicit alternatives are admitted, never an accent-folded guess.
-  const afterForm = afterLang.slice(phrase ? phrase[0].length : form.length)
+  const afterForm = afterLang.slice(consumedLength)
   const variant = afterForm.match(VARIANT_ALSO_PATTERN)
+  if (variant) extraVariants.push(variant[1])
 
   // Explicit HTML reading annotations survive cleaning; unmarked readings
   // require a separate quoted gloss so a parenthetical meaning is not guessed.
@@ -358,7 +376,7 @@ function parseSegment(segment: string, sourceSnippet: string): ParsedEtymLink | 
   return {
     language,
     form,
-    ...(variant ? { variants: [variant[1]] } : {}),
+    ...(extraVariants.length ? { variants: extraVariants } : {}),
     ...(transliteration ? { transliteration } : {}),
     meaning,
     isReconstructed: isReconstructedForm(form, language),

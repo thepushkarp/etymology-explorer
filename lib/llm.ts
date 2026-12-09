@@ -779,7 +779,18 @@ function enrichScopedHistory(
   )
   if (compounds.length && !wholeAccount && graph.branches.length && !graph.mergePoint)
     throw new Error('Schema validation failed: source compound requires its attested merge')
-  if (compounds.length && (graph.mergePoint || graph.branches.length > 1)) {
+  const matchesQueryCompound =
+    Boolean(graph.mergePoint) &&
+    compounds.some(
+      (chain) =>
+        sameSpelling(chain.subject!.word, graph.mergePoint!.form) &&
+        lexicalLanguageName(chain.subject!.language) === query.language
+    )
+  const requireQueryCompound =
+    compounds.length > 0 &&
+    (Boolean(graph.mergePoint) || graph.branches.length > 1) &&
+    (context.language === 'ja' || !wholeAccount || matchesQueryCompound)
+  if (requireQueryCompound) {
     const merging = compounds.filter(
       (chain) =>
         graph.mergePoint &&
@@ -815,7 +826,7 @@ function enrichScopedHistory(
         .filter((chain) => !merging.includes(chain))
         .forEach((chain) => validateContinuationOrder(branch, chain))
       enrichAncestryGraph({ branches: [branch] }, [...evidence, ...corroborationChains])
-      if (branch.stages.some((stage) => stage.confidence === 'low'))
+      if (context.language === 'ja' && branch.stages.some((stage) => stage.confidence === 'low'))
         throw new Error('Schema validation failed: component branch has unsupported ancestry')
     }
     // A merge has no stage language field. Its source relationship establishes
@@ -851,7 +862,8 @@ function enrichScopedHistory(
           !chain.subject ||
           sameLexeme(chain.subject.word, chain.subject.language, query) ||
           (entry.formOf && sameLexeme(chain.subject.word, chain.subject.language, entry.formOf)) ||
-          branchContains(branch, chain.subject)
+          branchContains(branch, chain.subject) ||
+          sameSpelling(branch.root, chain.subject.word)
       )
       evidence
         .filter((chain) => chain.evidenceScopeId !== entry.evidenceScopeId)
@@ -865,21 +877,23 @@ function enrichScopedHistory(
       const wholeLinks = evidence
         .filter((chain) => !chain.links.some((link) => link.relation === 'compound_from'))
         .flatMap((chain) => chain.links)
-      for (const stage of branch.stages) {
-        const component = compounds.some((chain) =>
-          chain.links.some((link) =>
-            sameLexeme(stage.form, stage.stage, { word: link.form, language: link.language })
+      if (!graph.mergePoint && graph.branches.length === 1) {
+        for (const stage of branch.stages) {
+          const component = compounds.some((chain) =>
+            chain.links.some((link) =>
+              sameLexeme(stage.form, stage.stage, { word: link.form, language: link.language })
+            )
           )
-        )
-        if (
-          component &&
-          !wholeLinks.some((link) =>
-            sameLexeme(stage.form, stage.stage, { word: link.form, language: link.language })
+          if (
+            component &&
+            !wholeLinks.some((link) =>
+              sameLexeme(stage.form, stage.stage, { word: link.form, language: link.language })
+            )
           )
-        )
-          throw new Error(
-            'Schema validation failed: component evidence cannot establish whole-word ancestry'
-          )
+            throw new Error(
+              'Schema validation failed: component evidence cannot establish whole-word ancestry'
+            )
+        }
       }
     }
     enrichAncestryGraph({ branches: [], postMerge: graph.postMerge }, [
