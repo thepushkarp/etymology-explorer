@@ -1026,4 +1026,19 @@ if (process.env.ENTRY_ROUTE_TEST_WORKER !== '1') {
     expect(cooldownMs).toBeGreaterThan(30_000)
     expect(cooldownMs).toBeLessThanOrEqual(70_000)
   })
+
+  test('stale saved absence retries the hinted language and merges its result', async () => {
+    const original = entry()
+    original.languages = ['fr']
+    delete original.entries.en
+    original.attemptedLanguages = ['en', 'fr']
+    saved = { entry: original, stale: true }
+    const response = await get('&language=en')
+    expect(response.status).toBe(200)
+    const payload = await response.json()
+    expect(payload.data.languages).toEqual(['en', 'fr'])
+    expect(payload.data.entries.en?.definition).toBe('new en')
+    expect(payload.data.entries.fr).toEqual(original.entries.fr)
+    expect(calls.research).toBe(1)
+  })
 }

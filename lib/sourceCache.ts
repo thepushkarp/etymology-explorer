@@ -58,9 +58,10 @@ function sourceKey(source: CacheableSource, word: string, language: LanguageCode
   const normalized = canonicalizeWord(word)
   if (source.startsWith('wiktionary'))
     return `src:v21:${source}:${language === 'en' ? '' : language + ':'}${publisherTitle(word)}`
+  const prefix = source === 'wikipedia' ? 'src:v19:' : SOURCE_CACHE_PREFIX
   return language === 'en'
-    ? `${SOURCE_CACHE_PREFIX}${source}:${normalized}`
-    : `${SOURCE_CACHE_PREFIX}${source}:${language}:${normalized}`
+    ? `${prefix}${source}:${normalized}`
+    : `${prefix}${source}:${language}:${normalized}`
 }
 
 function isSourceData(value: unknown): value is SourceData {
@@ -119,7 +120,8 @@ export async function cacheSource(
 
 /** A provider request can return several independent dictionaries or homographs. */
 function bundleKey(provider: string, word: string, lexicalLanguage: string): string {
-  const prefix = provider === 'dle' ? 'src:v20:' : SOURCE_CACHE_PREFIX
+  const prefix =
+    provider === 'dle' || provider === 'americanHeritage' ? 'src:v20:' : SOURCE_CACHE_PREFIX
   return `${prefix}bundle:${encodeURIComponent(provider)}:${encodeURIComponent(lexicalLanguage)}:${canonicalizeWord(word)}`
 }
 

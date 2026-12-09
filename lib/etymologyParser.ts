@@ -393,18 +393,19 @@ export function isReconstructedForm(form: unknown, language: unknown): boolean {
 function splitFromSegments(text: string): Array<{ segment: string; snippet: string }> {
   const matches = [
     ...text.matchAll(
-      /(?:^|\n)Etymology:\s+|(?:^|[,;\s])\s*(?:from|dal|dalla|dallo|del|della|dello|du|des|do|da|de|au)\s+/gi
+      /(?:^|\n)Etymology:\s+(?:(?:from|dal|dalla|dallo|del|della|dello|du|des|do|da|de|au)\s+)?|(?:^|[,;\s])\s*(?:from|dal|dalla|dallo|del|della|dello|du|des|do|da|de|au)\s+/gi
     ),
   ]
   return matches.map((match, index) => {
     const end = matches[index + 1]?.index ?? text.length
     const isEtymologyPrefix = /^(?:^|\n)Etymology:\s+/i.test(match[0])
     const segment = text.slice(match.index! + match[0].length, end).trim()
+    const connector = isEtymologyPrefix ? match[0].replace(/^(?:^|\n)Etymology:\s+/i, '') : ''
     return {
       segment,
       // Keep the publisher's connector and spelling in evidence snippets.
       snippet: isEtymologyPrefix
-        ? segment
+        ? `${connector}${segment}`.trim()
         : text
             .slice(match.index, end)
             .replace(/^[,;\s]+/, '')

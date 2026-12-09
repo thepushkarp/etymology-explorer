@@ -517,7 +517,7 @@ function attachSources(result: EtymologyResult, researchContext: ResearchContext
           historyId: entry.id,
           records: main.filter(
             (record) =>
-              sourceSpelling(record, word) === entry.sourceTitle ||
+              sourceSpelling(record, word, main) === entry.sourceTitle ||
               entry.spellingVariants?.some((v) => !v.entryOnly && v.sourceUrl === record.data.url)
           ),
         }))
@@ -1081,11 +1081,12 @@ function finalizeHistories(result: EtymologyResult, researchContext: ResearchCon
     const counterparts = normalizeScriptTargets(entry?.counterparts)
     if (counterparts.length) history.counterparts = counterparts
     else delete history.counterparts
-    const sourceRecord = mainSourceRecords(researchContext.mainWord).find(
+    const mainSources = mainSourceRecords(researchContext.mainWord)
+    const sourceRecord = mainSources.find(
       (record) =>
         record.provider === source &&
         (!entry?.sourceTitle ||
-          sourceSpelling(record, researchContext.mainWord.word) === entry.sourceTitle)
+          sourceSpelling(record, researchContext.mainWord.word, mainSources) === entry.sourceTitle)
     )
     const cannotEstablishAncestry =
       source === 'multilingualDictionary' ||

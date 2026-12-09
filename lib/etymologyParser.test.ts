@@ -163,3 +163,14 @@ test('parses Merriam-Webster opening Etymology clauses, First Known Use dates, a
   ])
   expect(formatParsedChainsForPrompt([{ ...chain, corroborationOnly: true }])).toBe('')
 })
+
+test('parses Etymology prefix followed by From without dropping the opening donor', () => {
+  const chain = parseDictionaryText(
+    'Etymology: From Old English Crīstes mæsse, from Crist.',
+    'Christmas',
+    'americanHeritage'
+  )
+  expect(chain.links.map(({ language, form }) => [language, form])).toEqual([
+    ['Old English', 'Crīstes'],
+  ])
+})

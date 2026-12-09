@@ -287,11 +287,18 @@ export function scopeHistories(context: ResearchContext): void {
   const language = context.language ?? 'en'
   const word = context.mainWord.word
   const sources = mainSourceRecords(context.mainWord)
-  const titles = [...new Set([word, ...sources.map((source) => sourceSpelling(source, word))])]
+  const resolvedTitles = [
+    ...new Set(sources.map((source) => sourceSpelling(source, word, sources))),
+  ]
+  const titles = resolvedTitles.includes(word)
+    ? [word, ...resolvedTitles.filter((title) => title !== word)]
+    : resolvedTitles.length
+      ? resolvedTitles
+      : [word]
   const entries: ResearchEntryContext[] = []
   const chains: ParsedEtymChain[] = []
   for (const title of titles) {
-    const records = sources.filter((source) => sourceSpelling(source, word) === title)
+    const records = sources.filter((source) => sourceSpelling(source, word, sources) === title)
     const primary =
       primarySource(records, language) ??
       lexicalSourceRecords(records).find(
@@ -303,7 +310,7 @@ export function scopeHistories(context: ResearchContext): void {
       language,
       primary.provider,
       primary.data,
-      title === word ? (context.mainWord.wikidataLexeme ?? null) : null
+      title === word || titles.length === 1 ? (context.mainWord.wikidataLexeme ?? null) : null
     )
     const redirects =
       primary.data.variants?.filter((variant) => variant.relationship === 'redirect') ?? []
@@ -317,7 +324,7 @@ export function scopeHistories(context: ResearchContext): void {
         entry.id += ':initial-capital'
         entry.evidenceScopeId += ':initial-capital'
       }
-      if (titles.length > 1) entry.sourceTitle = title
+      if (titles.length > 1 || title !== word) entry.sourceTitle = title
       entries.push(entry)
       if (sourceEvidenceRole(primary) === 'etymology') chains.push(...entryChains(entry, title))
     }
@@ -366,7 +373,7 @@ export function scopeHistories(context: ResearchContext): void {
   const retired = new Set<string>()
   for (const record of sources) {
     if (record.data.incomplete) continue
-    const title = sourceSpelling(record, word)
+    const title = sourceSpelling(record, word, sources)
     for (const group of record.data.entryGroups ?? []) {
       const form = group.caseForm
       if (!form) continue
@@ -378,7 +385,7 @@ export function scopeHistories(context: ResearchContext): void {
             (s) =>
               s.provider === e.source &&
               !s.data.incomplete &&
-              sourceSpelling(s, word) === form.target &&
+              sourceSpelling(s, word, sources) === form.target &&
               sourceEvidenceRole(s) !== 'context'
           )
       )
@@ -773,7 +780,11 @@ export async function expandLexemes(
       skipOptionalSourcesFor: (lexeme) =>
         admitted
           .filter((candidate) => researchLexemeKey(candidate.lexeme) === researchLexemeKey(lexeme))
-          .every((candidate) => candidate.relationship === 'root'),
+          .every(
+            (candidate) =>
+              candidate.relationship === 'root' ||
+              (candidate.relationship === 'component' && Boolean(candidate.parentHistoryId))
+          ),
     })
     const byKey = new Map(results.map((result) => [researchLexemeKey(result.lexeme), result]))
     results.forEach((result) => recordLookup(context, result))

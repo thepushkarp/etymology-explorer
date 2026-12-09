@@ -1,7 +1,7 @@
 import { CONFIG } from './config'
 import { fetchWithTimeout } from './fetchUtils'
 import { reserveMerriamWebsterQuery, type MerriamWebsterBudgetRedis } from './merriamWebsterBudget'
-import { canonicalizeWord } from './orthography'
+import { canonicalizeWord, publisherTitle } from './orthography'
 import { SourceFetchBudgetExceeded } from './sourceFetchBudget'
 import type { SpecialistSourceResult } from './specialistSources'
 import type { WiktionaryEntryGroup } from './wiktionaryEntryGroups'
@@ -284,15 +284,21 @@ export async function fetchMerriamWebster(
   if (!Array.isArray(payload) || payload.length === 0) return []
 
   const groups: WiktionaryEntryGroup[] = []
+  const attestedHeadwords = new Set<string>()
   for (const item of payload) {
     if (!isMwEntry(item)) continue
     const id = item.meta!.id!
     const headword = stripSyllableDots(item.hwi!.hw!)
-    const matchesHeadword =
-      exactWord(headword, normalizedWord) ||
-      Boolean(item.ahws?.some((alt) => exactWord(alt.hw, normalizedWord)))
+    const exactPrimary = exactWord(headword, normalizedWord)
+    const matchedAlt = !exactPrimary
+      ? item.ahws?.find((alt) => exactWord(alt.hw, normalizedWord))
+      : undefined
+    const matchesHeadword = exactPrimary || Boolean(matchedAlt)
 
     if (matchesHeadword) {
+      attestedHeadwords.add(
+        publisherTitle(exactPrimary ? headword : stripSyllableDots(matchedAlt!.hw!))
+      )
       const etymology = extractEtymology(item.et)
       const date = item.date ? cleanMwTokens(item.date) : undefined
       const pronunciation = item.hwi?.prs?.find((p) => typeof p.mw === 'string')?.mw
@@ -316,6 +322,7 @@ export async function fetchMerriamWebster(
     for (const [droIndex, dro] of (item.dros ?? []).entries()) {
       if (!exactWord(dro.drp, normalizedWord)) continue
       const phrase = stripSyllableDots(dro.drp!)
+      attestedHeadwords.add(publisherTitle(phrase))
       groups.push(
         buildEntryGroup({
           id: `${id}:dro:${droIndex + 1}`,
@@ -330,6 +337,7 @@ export async function fetchMerriamWebster(
   }
 
   if (groups.length === 0) return []
+  const resolvedWord = attestedHeadwords.size === 1 ? [...attestedHeadwords][0] : normalizedWord
   const evidenceRole: 'etymology' | 'lexical' = groups.some((entry) => entry.sections.length > 0)
     ? 'etymology'
     : 'lexical'
@@ -347,7 +355,7 @@ export async function fetchMerriamWebster(
         evidenceRole,
         license: MERRIAM_WEBSTER_LICENSE,
         requestedWord: word,
-        resolvedWord: normalizedWord,
+        resolvedWord,
         entryGroups: groups,
       },
     },

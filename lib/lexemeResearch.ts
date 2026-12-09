@@ -14,7 +14,7 @@ import {
 import { SPECIALIST_PROVIDERS, parseDiscoveredSpecialist } from './specialistSources'
 import { HISTORICAL_SOURCES } from './historicalSources'
 import { LANGUAGES, languageFromName, lexicalLanguageName, type LanguageCode } from './languages'
-import { canonicalizeWord, initialCapitalTitle } from './orthography'
+import { canonicalizeWord, initialCapitalTitle, publisherTitle } from './orthography'
 import { sourceFamily } from './sourceProviders'
 import { sourceEvidenceRole } from './researchSources'
 import { cacheSource, cacheSourceBundle, getCachedSourceBundle } from './sourceCache'
@@ -87,6 +87,18 @@ interface LookupOptions {
 
 export function researchLexemeKey(lexeme: LexemeRef): string {
   return `${lexicalLanguageName(lexeme.language)}:${canonicalizeWord(lexeme.word)}`
+}
+
+/** Preserve an explicit initial-capital title (e.g. "Christ", "Cristemasse") without breaking all-caps folding. */
+function exactCapitalTitle(lexeme: LexemeRef): string | undefined {
+  const title = publisherTitle(lexeme.word)
+  const capital = initialCapitalTitle(canonicalizeWord(lexeme.word))
+  return capital && title === capital ? capital : undefined
+}
+
+function lookupMemoKey(lexeme: LexemeRef, primary?: boolean): string {
+  const base = researchLexemeKey(lexeme)
+  return !primary && exactCapitalTitle(lexeme) ? `${base}:initial-capital` : base
 }
 
 function record(provider: SourceProviderId, data: SourceData): SourceRecord {
@@ -305,41 +317,48 @@ export function createLexemeResearchSession(options: {
         return found(data ? [record(id, { ...data, lexicalLanguage: heading })] : [])
       },
     })
-    const wiktionaryJobs = (title: string): SourceJob[] => {
+    const wiktionaryJobs = (title: string, fallbackTitle?: string): SourceJob[] => {
       const options = {
         retryTransient: !settings.primary,
         useCachedToc: settings.primary,
         fetchOnce,
       }
+      const fetchEnglish = (target: string) =>
+        fetchOnce(`wiktionaryLanguage:${heading}:${target}`, () =>
+          fetchSelectedWiktionaryLanguage(target, heading, signal, options)
+        )
       const english = simple(
         language && language !== 'en' ? 'wiktionaryEnglish' : 'wiktionary',
-        () =>
-          fetchOnce(`wiktionaryLanguage:${heading}:${title}`, () =>
-            fetchSelectedWiktionaryLanguage(title, heading, signal, options)
-          ),
+        async () =>
+          (await fetchEnglish(title)) ??
+          (fallbackTitle && fallbackTitle !== title ? await fetchEnglish(fallbackTitle) : null),
         true
       )
       english.title = title
       if (!language || language === 'en' || !LANGUAGES[language].nativeWiktionary) return [english]
+      const fetchNative = (target: string) =>
+        fetchOnce(`wiktionaryNative:${language}:${target}`, () =>
+          fetchNativeWiktionary(target, language, signal, {
+            useCachedToc: settings.primary,
+            fetchOnce,
+          })
+        )
       return [
         english,
         {
           ...simple(
             'wiktionaryNative',
-            () =>
-              fetchOnce(`wiktionaryNative:${language}:${title}`, () =>
-                fetchNativeWiktionary(title, language, signal, {
-                  useCachedToc: settings.primary,
-                  fetchOnce,
-                })
-              ),
+            async () =>
+              (await fetchNative(title)) ??
+              (fallbackTitle && fallbackTitle !== title ? await fetchNative(fallbackTitle) : null),
             true
           ),
           title,
         },
       ]
     }
-    general.push(...wiktionaryJobs(word))
+    const requestedCapital = !settings.primary ? exactCapitalTitle(lexeme) : undefined
+    general.push(...wiktionaryJobs(requestedCapital ?? word, requestedCapital ? word : undefined))
     if (language === 'en') {
       general.push({
         id: 'etymonline',
@@ -354,8 +373,14 @@ export function createLexemeResearchSession(options: {
       })
     }
     if (!settings.skipOptionalSources) {
-      if (!language || LANGUAGES[language].wikipediaEdition)
-        general.push(simple('wikipedia', () => fetchWikipedia(word, signal, language ?? 'en')))
+      if (!language || LANGUAGES[language].wikipediaEdition) {
+        const wikiLang = language ?? 'en'
+        general.push(
+          simple('wikipedia', () =>
+            fetchOnce(`wikipedia:${wikiLang}:${word}`, () => fetchWikipedia(word, signal, wikiLang))
+          )
+        )
+      }
       if (language === 'en')
         general.push({
           id: 'incelsWiki',
@@ -663,7 +688,7 @@ export function createLexemeResearchSession(options: {
     }> = []
     for (const lexeme of lexemes) {
       subscribeProgress(lexeme, settings.progressLanguage ?? languageFromName(lexeme.language))
-      const key = researchLexemeKey(lexeme)
+      const key = lookupMemoKey(lexeme, settings.primary)
       if (memo.has(key)) continue
       let resolve!: (value: LexemeLookupResult) => void
       let reject!: (error: unknown) => void
@@ -703,7 +728,9 @@ export function createLexemeResearchSession(options: {
         void core.catch(() => {})
       }
       const core = Promise.all(
-        [...new Set(lexemes.map(researchLexemeKey))].map((key) => coreMemo.get(key)!)
+        [...new Set(lexemes.map((lexeme) => lookupMemoKey(lexeme, settings.primary)))].map((key) =>
+          coreMemo.get(key)!
+        )
       ).then((records) => settings.onCore?.(records.flat()))
       void core.catch(() => {})
       await Promise.all(
@@ -838,7 +865,7 @@ export function createLexemeResearchSession(options: {
       for (const entry of fresh) entry.reject(error)
       throw error
     }
-    return Promise.all(lexemes.map((lexeme) => memo.get(researchLexemeKey(lexeme))!))
+    return Promise.all(lexemes.map((lexeme) => memo.get(lookupMemoKey(lexeme, settings.primary))!))
   }
 
   return {

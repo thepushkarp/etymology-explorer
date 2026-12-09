@@ -8,6 +8,11 @@ plain-text bullet under a `###` group. `Unreleased` appears only in beta builds.
 
 ## [Unreleased]
 
+### Fixed
+
+- Fix capitalized-only English headwords such as Christmas failing in English by aligning attested dictionary headword casing, unwrapping inline American Heritage diacritic tags, resolving capitalized compound components, and checking capitalized titles during auto lookup.
+- Stop Wikipedia topic redirects from spawning unrelated lexical lookups, and surface everyday contemporary senses alongside specialist or older senses in word summaries and examples for words such as performative.
+
 ## [0.2.7] - 2026-12-07
 
 ### Added

@@ -62,6 +62,24 @@ test('explicit redirects accepted but arbitrary changed titles rejected', async 
   expect(await fetchWikipedia('plot armour')).toBeNull()
 })
 
+test('topic redirects keep the article as context without emitting lexical variants', async () => {
+  respond(fixture('Jesus', {}, { redirects: [{ from: 'christ', to: 'Jesus' }] }))
+  const jesus = await fetchWikipedia('christ')
+  expect(jesus).toMatchObject({ resolvedWord: 'Jesus' })
+  expect(jesus?.variants).toBeUndefined()
+
+  respond(
+    fixture(
+      'Performative utterance',
+      {},
+      { redirects: [{ from: 'performative', to: 'Performative utterance' }] }
+    )
+  )
+  const performative = await fetchWikipedia('performative')
+  expect(performative).toMatchObject({ resolvedWord: 'Performative utterance' })
+  expect(performative?.variants).toBeUndefined()
+})
+
 test('rejects disambiguation, topic qualifiers, fragment redirects and foreign canonical URLs', async () => {
   for (const data of [
     fixture('Pomme de terre', { pageprops: { disambiguation: '' } }),

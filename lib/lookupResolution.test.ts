@@ -414,3 +414,42 @@ test('conjugation parser excludes other-language tables and ordinary definition 
   )
   expect(result?.lookup?.forms).toEqual(['たたかえ', '戦って ください'])
 })
+
+test('auto lookup preserves a capitalized-only English word without speculative Japanese discovery', async () => {
+  const requests: URL[] = []
+  const spies = [
+    spyOn(cache, 'getCachedSource').mockResolvedValue(null),
+    spyOn(cache, 'getCachedWiktionaryToc').mockResolvedValue(null),
+    spyOn(cache, 'cacheWiktionaryToc').mockResolvedValue(undefined),
+    spyOn(cache, 'cacheSource').mockResolvedValue(undefined),
+  ]
+  restorers.push(...spies.map((spy) => () => spy.mockRestore()))
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = new URL(input instanceof Request ? input.url : String(input))
+    requests.push(url)
+    if (url.searchParams.get('page') === 'Christmas') {
+      return Response.json({
+        parse: {
+          title: 'Christmas',
+          redirects: [],
+          revid: 99,
+          text: '<h2 id="English">English</h2><h3 id="Proper_noun">Proper noun</h3><p><strong class="headword" lang="en">Christmas</strong></p><ol><li>A holiday.</li></ol>',
+          tocdata: {
+            sections: [
+              { index: '1', line: 'English', anchor: 'English', hLevel: 2, number: '1' },
+              { index: '2', line: 'Proper noun', anchor: 'Proper_noun', hLevel: 3, number: '1.1' },
+            ],
+          },
+        },
+      })
+    }
+    return Response.json({ error: { code: 'missingtitle' } })
+  }) as typeof fetch
+  const session = createLexemeResearchSession({
+    budget: new SourceFetchBudget(96),
+    exaBudgetClient: null,
+  })
+  const result = await resolveLookup('christmas', session)
+  expect(result).toEqual({})
+  expect(requests.some((url) => url.searchParams.get('list') === 'search')).toBe(false)
+})

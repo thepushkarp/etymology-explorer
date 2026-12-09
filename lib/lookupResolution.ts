@@ -5,6 +5,8 @@ import { LANGUAGES, candidateLanguages, languageFromName, type LanguageCode } fr
 import type { LexemeResearchSession } from './lexemeResearch'
 import type { LookupCandidate, LookupResolution, SourceData, ScriptTarget } from './types'
 import { canonicalizeWord, isValidWord } from './validation'
+import { initialCapitalTitle } from './orthography'
+import { normalizeScriptTargets } from './scriptTargets'
 import { cacheSource, getCachedSource, getCachedWiktionaryToc } from './sourceCache'
 import { extractWiktionaryLanguage, fetchWiktionaryPage } from './wiktionary'
 import { fetchWithTimeout } from './fetchUtils'
@@ -202,14 +204,39 @@ async function resolveLookupLanguage(
     )
       return {}
     if (LATIN.test(word)) {
-      const toc = await getCachedWiktionaryToc(word)
-      originalTargets = (toc?.nonemptyHeadings ?? []).flatMap((heading) => {
-        const code = languageFromName(heading)
-        return code && candidateLanguages(word).includes(code) ? [{ word, language: code }] : []
-      })
+      const capital = initialCapitalTitle(word)
+      const titles = capital ? [word, capital] : [word]
+      const targetsFromTocs = async (checkedTitles: string[]) => {
+        const tocs = await Promise.all(checkedTitles.map((title) => getCachedWiktionaryToc(title)))
+        return normalizeScriptTargets(
+          tocs.flatMap((toc) =>
+            (toc?.nonemptyHeadings ?? []).flatMap((heading) => {
+              const code = languageFromName(heading)
+              return code && candidateLanguages(word).includes(code)
+                ? [{ word, language: code }]
+                : []
+            })
+          )
+        )
+      }
+      originalTargets = await targetsFromTocs(titles)
       if (preserveLatin) {
-        if (!originalTargets.length && (await run(() => lookupSource(word, 'en', session))))
-          originalTargets.push({ word, language: 'en' })
+        if (!originalTargets.length) {
+          if (await run(() => lookupSource(word, 'en', session))) {
+            originalTargets = normalizeScriptTargets([...originalTargets, { word, language: 'en' }])
+          } else if (capital) {
+            if (await run(() => lookupSource(capital, 'en', session))) {
+              originalTargets = normalizeScriptTargets([
+                ...originalTargets,
+                { word, language: 'en' },
+              ])
+            } else {
+              // Fetching the capitalized Wiktionary page also populates its TOC,
+              // which can attest non-English Latin-script entries (e.g. Spanish Macarena).
+              originalTargets = await targetsFromTocs([capital])
+            }
+          }
+        }
         preserveLatin = originalTargets.length > 0
         if (preserveLatin && !exact?.lookup?.targets.length) return {}
       }

@@ -1,4 +1,5 @@
-import { sameSpelling } from './orthography'
+import { canonicalizeWord, sameSpelling } from './orthography'
+import { levenshteinDistance } from './spellcheck'
 import type { SourceData } from './types'
 import { fetchWithTimeout } from './fetchUtils'
 import { CONFIG } from './config'
@@ -7,6 +8,28 @@ import type { LanguageCode } from './languages'
 import { SUPPORTED_LANGUAGE_CODES } from './languages'
 import { cacheSource, getCachedSource } from './sourceCache'
 import { SOURCE_USER_AGENT } from './sourceUserAgent'
+
+/**
+ * Only genuine spelling variants (e.g. "plot armour" -> "Plot armor") qualify as
+ * lexical redirect variants. Topic redirects (e.g. "christ" -> "Jesus",
+ * "performative" -> "Performative utterance") stay retrieval provenance only.
+ */
+function isSpellingRedirect(from: string, to: string): boolean {
+  const left = canonicalizeWord(from)
+  const right = canonicalizeWord(to)
+  if (!left || !right || left === right) return false
+  const leftTokens = left.split(/\s+/u)
+  const rightTokens = right.split(/\s+/u)
+  if (leftTokens.length !== rightTokens.length) return false
+  const maxEdits = Math.min(3, Math.max(1, Math.floor(Math.min(left.length, right.length) / 4)))
+  if (levenshteinDistance(left, right) > maxEdits) return false
+  return leftTokens.every((token, index) => {
+    const other = rightTokens[index]
+    if (token === other) return true
+    const tokenMax = Math.min(2, Math.max(1, Math.floor(Math.min(token.length, other.length) / 3)))
+    return levenshteinDistance(token, other) <= tokenMax
+  })
+}
 
 type WikipediaSource = SourceData & {
   requestedWord: string
@@ -108,7 +131,7 @@ export async function fetchWikipedia(
       ...(Number.isInteger(page.revisions?.[0]?.revid)
         ? { revisionId: page.revisions[0].revid }
         : {}),
-      ...(redirects.length
+      ...(redirects.length && isSpellingRedirect(word, page.title)
         ? { variants: [{ word: page.title, relationship: 'redirect', url: canonical.href }] }
         : {}),
     }

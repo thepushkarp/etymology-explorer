@@ -143,3 +143,84 @@ test('a quotation, a cross-language link or a mismatched title cannot retire a h
     expect(result.histories.every((h) => !h.spellingVariants)).toBe(true)
   }
 })
+
+test('a capitalized-only Wiktionary entry aligns capitalized specialists without manufacturing a lowercase history', () => {
+  const wiktionary = source('Christmas', [
+    ['Etymology 1', '<p>From Middle English Cristemasse, from Old English Cristes mæsse.</p>'],
+    ['Proper noun', '<li>A Christian holiday.</li>'],
+    ['Etymology 2', '<p>Short for Jiminy Christmas.</p>'],
+    ['Noun', '<li>An exclamation of surprise.</li>'],
+  ])
+  const ahd: SourceRecord = {
+    provider: 'americanHeritage',
+    sourceFamily: 'americanHeritage',
+    evidenceRole: 'etymology',
+    data: {
+      text: 'Christ·mas [Middle English Cristemas, from Old English Crīstes mæsse.]',
+      url: 'https://ahdictionary.com/word/search.html?q=christmas',
+      requestedWord: 'christmas',
+      resolvedWord: 'Christmas',
+      entryGroups: [
+        {
+          index: 'C1',
+          number: 'C1',
+          heading: 'Christ·mas',
+          anchor: 'C1',
+          level: 2,
+          text: 'Christ·mas [Middle English Cristemas, from Old English Crīstes mæsse.]',
+          etymologyText: '[Middle English Cristemas, from Old English Crīstes mæsse.]',
+          sections: [],
+        },
+      ],
+    },
+  }
+  const wikipedia: SourceRecord = {
+    provider: 'wikipedia',
+    sourceFamily: 'wikipedia',
+    evidenceRole: 'context',
+    data: {
+      text: 'Christmas is an annual festival.',
+      url: 'https://en.wikipedia.org/wiki/Christmas',
+      requestedWord: 'christmas',
+      resolvedWord: 'Christmas',
+    },
+  }
+  const context: ResearchContext = {
+    language: 'en',
+    mainWord: {
+      word: 'christmas',
+      etymonline: null,
+      wiktionary: null,
+      sources: [ahd, wikipedia, wiktionary],
+    },
+    rootResearch: [],
+    identifiedRoots: [],
+    relatedResearch: [],
+    totalSourcesFetched: 0,
+  }
+  scopeHistories(context)
+  expect(context.entryContexts?.map((entry) => [entry.source, entry.sourceTitle])).toEqual([
+    ['wiktionary', 'Christmas'],
+    ['wiktionary', 'Christmas'],
+  ])
+  const candidate = etymologyResult({ word: 'christmas', definition: 'Annual holiday' }, context)
+  candidate.histories[0].ancestryGraph = {
+    branches: [
+      {
+        root: 'Christmas',
+        stages: [
+          { stage: 'Old English', form: 'Cristes', note: 'Christ' },
+          { stage: 'Middle English', form: 'Cristemasse', note: 'Christmas Day' },
+        ],
+      },
+    ],
+  }
+  const result = finalizeResult(candidate, context)
+  expect(result.histories).toHaveLength(2)
+  expect(result.histories.every((history) => history.sourceTitle === 'Christmas')).toBe(true)
+  expect(
+    historyEntry(result)
+      .sources.map((s) => s.name)
+      .sort()
+  ).toEqual(['americanHeritage', 'wikipedia', 'wiktionary'])
+})

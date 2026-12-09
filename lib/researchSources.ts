@@ -8,12 +8,35 @@ import type {
   SourceRecord,
 } from './types'
 
-/** Only the dictionary's resolved title identifies a case-specific lexical entry. */
-export function sourceSpelling(source: SourceRecord, word: string): string {
+/**
+ * A dictionary's verified resolved headword identifies a case-specific lexical entry
+ * (e.g. Wiktionary "Christmas" or AHD "Christ·mas" -> "Christmas", while DLE
+ * "macareno, macarena" stays lowercase "macarena"). Context sources such as Wikipedia
+ * always capitalize article titles, so they align to the sole attested dictionary case.
+ */
+export function sourceSpelling(
+  source: SourceRecord,
+  word: string,
+  allSources?: readonly SourceRecord[]
+): string {
   const title = source.data.resolvedWord
-  return source.provider.startsWith('wiktionary') && title && canonicalizeWord(title) === word
-    ? title
-    : word
+  if (sourceEvidenceRole(source) !== 'context' && title && canonicalizeWord(title) === word) {
+    return title
+  }
+  if (allSources) {
+    const lexicalTitles = [
+      ...new Set(
+        allSources
+          .filter((record) => sourceEvidenceRole(record) !== 'context')
+          .map((record) => {
+            const resolved = record.data.resolvedWord
+            return resolved && canonicalizeWord(resolved) === word ? resolved : word
+          })
+      ),
+    ]
+    if (lexicalTitles.length === 1) return lexicalTitles[0]
+  }
+  return word
 }
 
 /** Old research recordings predate source collections and remain replayable. */

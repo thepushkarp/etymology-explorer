@@ -131,9 +131,26 @@ test('Wikipedia cache preserves full text and metadata and isolates editions', a
     revisionId: 42,
   }
   await cacheSource('wikipedia', 'pomme de terre', article, store, 'fr')
+  expect(store.keys()).toContain('src:v19:wikipedia:fr:pomme de terre')
   expect(await getCachedSource('wikipedia', 'pomme de terre', store, 'fr')).toEqual(article)
   expect(await getCachedSource('wikipedia', 'pomme de terre', store, 'it')).toBeNull()
   expect(await getCachedSource('wikipedia', 'pomme de terre', store, 'en')).toBeNull()
+})
+
+test('American Heritage bundles use versioned v20 cache keys', async () => {
+  const store = createStore()
+  const records = [
+    {
+      provider: 'americanHeritage' as const,
+      sourceFamily: 'americanHeritage' as const,
+      data: { ...DATA, resolvedWord: 'Christmas' },
+    },
+  ]
+  await cacheSourceBundle('americanHeritage', 'christmas', 'English', records, store)
+  expect(store.keys()).toContain('src:v20:bundle:americanHeritage:English:christmas')
+  expect(await getCachedSourceBundle('americanHeritage', 'christmas', 'English', store)).toEqual(
+    records
+  )
 })
 
 test('source bundles preserve publisher provenance and historical language isolation', async () => {
