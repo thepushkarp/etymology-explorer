@@ -298,6 +298,8 @@ test('an English historical compound with a synchronic surface analysis accepts 
   }
   const finalizedHistorical = finalizeResult(historical, context)
   expect(finalizedHistorical.ancestryGraph.mergePoint?.form).toBe('Cristes mæsse')
+  expect(finalizedHistorical.ancestryGraph.branches[0].stages[0].confidence).toBe('medium')
+  expect(finalizedHistorical.ancestryGraph.branches[0].stages[1].confidence).toBe('medium')
   expect(finalizedHistorical.ancestryGraph.postMerge?.[0].confidence).toBe('medium')
 
   const surface = etymologyResult({ word: 'christmas', definition: 'Annual holiday' }, context)
@@ -324,4 +326,88 @@ test('an English historical compound with a synchronic surface analysis accepts 
   const finalizedSurface = finalizeResult(surface, context)
   expect(finalizedSurface.ancestryGraph.mergePoint?.form).toBe('Christmas')
   expect(finalizedSurface.ancestryGraph.branches[0].stages[0].confidence).toBe('medium')
+
+  const inventedMerge = etymologyResult(
+    { word: 'christmas', definition: 'Annual holiday' },
+    context
+  )
+  inventedMerge.histories[0].ancestryGraph = {
+    branches: [
+      {
+        root: 'Christ',
+        stages: [{ stage: 'English', form: 'Christ', note: 'Christ' }],
+      },
+      {
+        root: '-mas',
+        stages: [{ stage: 'English', form: '-mas', note: 'mass' }],
+      },
+    ],
+    mergePoint: { form: 'invented compound', note: 'unattested' },
+    postMerge: [{ stage: 'English', form: 'Christmas', note: 'holiday' }],
+  }
+  expect(() => finalizeResult(inventedMerge, context)).toThrow(
+    'compound merge lacks its source-attested identity'
+  )
+
+  const unattestedPostMerge = etymologyResult(
+    { word: 'christmas', definition: 'Annual holiday' },
+    context
+  )
+  unattestedPostMerge.histories[0].ancestryGraph = {
+    branches: structuredClone(historical.histories[0].ancestryGraph.branches),
+    mergePoint: { form: 'Cristes mæsse', note: "Christ's mass" },
+    postMerge: [
+      { stage: 'Middle English', form: 'Inventedmasse', note: 'unattested' },
+      { stage: 'English', form: 'Christmas', note: 'holiday' },
+    ],
+  }
+  expect(() => finalizeResult(unattestedPostMerge, context)).toThrow(
+    'post-merge ancestry is not source-attested'
+  )
+
+  const reversedPostMerge = etymologyResult(
+    { word: 'christmas', definition: 'Annual holiday' },
+    context
+  )
+  reversedPostMerge.histories[0].ancestryGraph = {
+    branches: structuredClone(historical.histories[0].ancestryGraph.branches),
+    mergePoint: { form: 'Cristes mæsse', note: "Christ's mass" },
+    postMerge: [
+      { stage: 'English', form: 'Christmas', note: 'holiday' },
+      { stage: 'Middle English', form: 'Cristemasse', note: 'Christmas Day' },
+    ],
+  }
+  expect(() => finalizeResult(reversedPostMerge, context)).toThrow(
+    'post-merge ancestry is not source-attested'
+  )
+
+  const unattestedBranch = etymologyResult(
+    { word: 'christmas', definition: 'Annual holiday' },
+    context
+  )
+  unattestedBranch.histories[0].ancestryGraph = {
+    branches: [
+      {
+        root: 'invented',
+        stages: [{ stage: 'Old English', form: 'invented', note: 'unattested' }],
+      },
+      {
+        root: 'mæsse',
+        stages: [{ stage: 'Old English', form: 'mæsse', note: 'mass' }],
+      },
+    ],
+    mergePoint: { form: 'Cristes mæsse', note: "Christ's mass" },
+    postMerge: [{ stage: 'English', form: 'Christmas', note: 'holiday' }],
+  }
+  expect(() => finalizeResult(unattestedBranch, context)).toThrow(
+    'ancestry branch is not an attested component'
+  )
+
+  const missingMerge = etymologyResult({ word: 'christmas', definition: 'Annual holiday' }, context)
+  missingMerge.histories[0].ancestryGraph = {
+    branches: structuredClone(historical.histories[0].ancestryGraph.branches),
+  }
+  expect(() => finalizeResult(missingMerge, context)).toThrow(
+    'compound merge lacks its source-attested identity'
+  )
 })
