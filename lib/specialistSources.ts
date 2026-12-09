@@ -229,11 +229,41 @@ function trustedLink(href: string | undefined, origin: string, pathPrefix: strin
     : null
 }
 
+const AHD_INLINE_TAGS = new Set(['font', 'i', 'b', 'em', 'strong', 'u', 'small', 'span'])
+
 function ahdPlain(html: string): string {
   // American Heritage wraps individual diacritic characters in inline phrasing
-  // tags (e.g. <i>Cr<font face="Minion New">ī</font>stes</i>); unwrap them before
-  // generic tag stripping so words are not split at inline markup boundaries.
-  return plain(html.replace(/<\/?(?:font|i|b|em|strong|u|small|span)\b[^>]*>/gi, ''))
+  // tags (e.g. <i>Cr<font face="Minion New">ī</font>stes</i>). Walk parsed
+  // elements so inline tags unwrap cleanly without splitting words.
+  const root = elements(html)
+  const parts: string[] = []
+  const visit = (parent: Element) => {
+    const unwrap = Boolean(parent.tag) && AHD_INLINE_TAGS.has(parent.tag)
+    if (parent.tag && !unwrap) parts.push(html.slice(parent.start, parent.body))
+    let cursor = parent.body
+    for (const child of parent.children) {
+      if (child.start > cursor) parts.push(html.slice(cursor, child.start))
+      visit(child)
+      cursor = child.end
+    }
+    if (cursor < parent.end) {
+      const tail = html.slice(cursor, parent.end)
+      if (unwrap) {
+        const closeIndex = tail.endsWith('>') ? tail.lastIndexOf('</') : -1
+        const isClosingTag =
+          closeIndex >= 0 &&
+          tail
+            .slice(closeIndex + 2, -1)
+            .trim()
+            .toLowerCase() === parent.tag
+        parts.push(isClosingTag ? tail.slice(0, closeIndex) : tail)
+      } else {
+        parts.push(tail)
+      }
+    }
+  }
+  visit(root)
+  return plain(parts.join(''))
 }
 
 async function fetchAhd(word: string, signal?: AbortSignal): Promise<SpecialistSourceResult[]> {
