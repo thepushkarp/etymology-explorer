@@ -18,6 +18,7 @@ interface FakeRedis {
   hdel: ReturnType<typeof mock>
   sadd: ReturnType<typeof mock>
   srem: ReturnType<typeof mock>
+  eval?: ReturnType<typeof mock>
 }
 let currentRedis: FakeRedis | null = null
 const revalidateTagMock = mock(() => undefined)
@@ -44,9 +45,10 @@ const {
   mergeEntrySpellings,
   spellingMetadata,
   publishSpellingAliases,
+  WITHDRAWN_TOMBSTONE_PREFIX,
   withdrawPublishedEntry,
 } = await import('./cache')
-const { CORPUS_META_KEY, CORPUS_WORDS_KEY } = await import('./corpusIndex')
+const { CORPUS_DIRTY_KEY, CORPUS_META_KEY, CORPUS_WORDS_KEY } = await import('./corpusIndex')
 
 const RESULT = etymologyResult({ word: 'nice', definition: 'Pleasant.', lore: 'An old story.' })
 function entry(result: EtymologyResult = RESULT, fields: Partial<WordEntry> = {}): WordEntry {
@@ -234,12 +236,17 @@ describe('durable entries', () => {
     })
     await expect(cacheEntry('nice', value)).resolves.toBeUndefined()
     expect(currentRedis.set).toHaveBeenCalledWith('entry:v1:nice', value)
+    expect(currentRedis.del).toHaveBeenCalledWith(`${WITHDRAWN_TOMBSTONE_PREFIX}nice`)
+    expect(currentRedis.sadd).toHaveBeenCalledWith(CORPUS_DIRTY_KEY, 'nice')
     expect(revalidateTagMock).toHaveBeenLastCalledWith('etymology-word:nice', { expire: 0 })
   })
 
-  test('explicit withdrawal deletes durable and legacy keys, leaves the index, and always revalidates', async () => {
+  test('explicit withdrawal sets tombstone, deletes durable and legacy keys, leaves the index, and always revalidates', async () => {
     currentRedis = fakeRedis()
     await withdrawPublishedEntry(' NiCe ')
+    expect(currentRedis.set).toHaveBeenCalledWith(`${WITHDRAWN_TOMBSTONE_PREFIX}nice`, '1', {
+      ex: 120,
+    })
     expect(currentRedis.del).toHaveBeenCalledWith(
       'entry:v1:nice',
       'etymology:v2.7:nice',
@@ -265,6 +272,11 @@ describe('durable entries', () => {
     ])
     currentRedis = fakeRedis({
       get: mock(async (key: string) => store.get(key) ?? null),
+      set: mock(async (key: string, value: unknown) => {
+        store.set(key, value)
+        return 'OK'
+      }),
+      exists: mock(async (key: string) => (store.has(key) ? 1 : 0)),
       del: mock(async (...keys: string[]) => {
         let count = 0
         for (const key of keys) if (store.delete(key)) count++
@@ -273,9 +285,50 @@ describe('durable entries', () => {
     })
     await withdrawPublishedEntry('nice')
     expect(await getCachedEntry('nice')).toBeNull()
-    expect(store.size).toBe(0)
+    expect(store.has('entry:v1:nice')).toBe(false)
+    expect(store.has(`${WITHDRAWN_TOMBSTONE_PREFIX}nice`)).toBe(true)
 
-    // If index removal throws after durable+legacy deletion succeeded, revalidation still runs.
+    // Reproduces #36 Blocker 3: an in-flight legacy read that loaded legacy keys BEFORE
+    // withdrawal must not resurrect the entry when its atomic Lua migration executes AFTER
+    // withdrawal sets the tombstone and deletes all keys.
+    const raceStore = new Map<string, unknown>([['etymology:v2.7:nice', RESULT]])
+    let withdrewMidMigration = false
+    currentRedis = fakeRedis({
+      get: mock(async (key: string) => raceStore.get(key) ?? null),
+      set: mock(async (key: string, value: unknown) => {
+        raceStore.set(key, value)
+        return 'OK'
+      }),
+      exists: mock(async (key: string) => (raceStore.has(key) ? 1 : 0)),
+      del: mock(async (...keys: string[]) => {
+        let count = 0
+        for (const key of keys) if (raceStore.delete(key)) count++
+        return count
+      }),
+      eval: mock(async (script: string, keys: string[], args: (string | number)[]) => {
+        if (script.includes("redis.call('SET', KEYS[1], ARGV[1])")) {
+          if (!withdrewMidMigration) {
+            withdrewMidMigration = true
+            await withdrawPublishedEntry('nice')
+          }
+          if (raceStore.has(keys[0]) || raceStore.has(keys[1])) return 0
+          raceStore.set(keys[0], JSON.parse(String(args[0])))
+          return 1
+        }
+        return 1
+      }),
+    })
+    expect(await getCachedEntry('nice')).toBeNull()
+    expect(withdrewMidMigration).toBe(true)
+    expect(raceStore.has('entry:v1:nice')).toBe(false)
+
+    // An explicit new live trace clears the tombstone and republishes normally.
+    await cacheEntry('nice', entry())
+    expect(raceStore.has(`${WITHDRAWN_TOMBSTONE_PREFIX}nice`)).toBe(false)
+    expect((await getCachedEntry('nice'))?.entry.word).toBe('nice')
+
+    // If index removal throws after durable+legacy deletion succeeded, revalidation still runs
+    // and the word is marked dirty for reconciliation.
     revalidateTagMock.mockClear()
     currentRedis = fakeRedis({
       zrem: mock(async () => {
@@ -285,6 +338,7 @@ describe('durable entries', () => {
     await expect(withdrawPublishedEntry('nice')).rejects.toThrow(
       'Could not withdraw entry "nice": index down'
     )
+    expect(currentRedis.sadd).toHaveBeenCalledWith(CORPUS_DIRTY_KEY, 'nice')
     expect(revalidateTagMock).toHaveBeenCalledWith('etymology-word:nice', { expire: 0 })
     expect(revalidateTagMock).toHaveBeenCalledWith('traced-words', { expire: 0 })
 

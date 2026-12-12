@@ -47,6 +47,8 @@ export interface ReverseRelatedWord {
 interface EntryViewProps {
   entry: WordEntry
   language?: LanguageCode
+  /** Resolved primary published language for bare /word/{word} canonical routing. */
+  primaryLanguage?: LanguageCode
   stale?: boolean
   lookupGroup?: LookupGroup
   selection?: EntrySelection
@@ -70,6 +72,7 @@ export function EntryView({ publishedTargets, ...props }: EntryViewProps) {
 function EntryViewContent({
   entry,
   language,
+  primaryLanguage,
   stale = false,
   selection: initialSelection,
   lookupGroup,
@@ -91,7 +94,8 @@ function EntryViewContent({
       ? completed
       : entry)
   const selection = useEntrySelection(displayed.word, language, initialSelection)
-  const selected = selection.language ?? language ?? displayed.languages[0]
+  const defaultLanguage = primaryLanguage ?? displayed.languages[0]
+  const selected = selection.language ?? language ?? defaultLanguage
   const result = selected ? displayed.entries[selected] : undefined
   const [explicitSearch, setExplicitSearch] = useState<{ word: string; lookup: string }>()
   // Retained same-page state must not reauthorize a consumed search on Back.
@@ -297,10 +301,10 @@ function EntryViewContent({
       tracedAt={displayed.tracedAt}
       corpusSections={
         <>
-          {selected === (language ?? displayed.languages[0]) && reverseRelated?.length ? (
+          {selected === (language ?? defaultLanguage) && reverseRelated?.length ? (
             <ReverseRelatedSection words={reverseRelated} />
           ) : null}
-          {languageSummaries && selected === displayed.languages[0] && (
+          {languageSummaries && selected === defaultLanguage && (
             <LanguageSummaries entry={displayed} current={selected} />
           )}
         </>
@@ -401,7 +405,9 @@ function ReverseRelatedSection({ words }: { words: ReverseRelatedWord[] }) {
     <Section id="entry-descendants" title="Words tracing back to this form">
       <ul className="flex flex-wrap gap-x-6 gap-y-2 font-serif text-ink">
         {words.map(({ word, language }) => {
-          const published = targets?.[canonicalizeWord(word)]
+          const key = canonicalizeWord(word)
+          const rawPublished = targets && Object.hasOwn(targets, key) ? targets[key] : undefined
+          const published = Array.isArray(rawPublished) ? rawPublished : undefined
           const linkLanguage = published?.[0] === language ? undefined : language
           return (
             <li key={`${language}:${word}`}>

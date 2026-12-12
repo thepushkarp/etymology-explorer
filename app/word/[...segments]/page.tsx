@@ -533,6 +533,7 @@ export default async function WordPage({ params, searchParams }: WordPageProps) 
         <EntryView
           entry={cached.entry}
           language={selectedLanguage}
+          primaryLanguage={resolvePrimaryPublishedLanguage(cached.entry)}
           stale={cached.stale}
           selection={selection}
           lookupGroup={lookupGroup}

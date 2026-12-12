@@ -37,11 +37,15 @@ export const CORPUS_WORDS_KEY = 'corpus:v1:words'
 export const CORPUS_META_KEY = 'corpus:v1:meta'
 export const CORPUS_REV_PREFIX = 'corpus:v1:rev:'
 export const CORPUS_REV_SOURCE_PREFIX = 'corpus:v1:revsrc:'
+/** Set of words whose live index write/removal failed and need reconciliation on next read. */
+export const CORPUS_DIRTY_KEY = 'corpus:v1:dirty'
 /** Durable marker set only after a full backfill SCAN completes cleanly. */
 export const CORPUS_BACKFILL_MARKER_KEY = 'corpus:v1:backfilled'
 /** Short-TTL owner-token lock coordinating concurrent corpus backfills. */
 export const CORPUS_BACKFILL_LOCK_KEY = 'corpus:v1:backfill-lock'
 const BACKFILL_LOCK_TTL_SECONDS = 120
+const BACKFILL_WAIT_ATTEMPTS = 5
+const BACKFILL_WAIT_INTERVAL_MS = 200
 // Mirrors ENTRY_PREFIX in lib/cache.ts; duplicated to avoid a circular import.
 const DURABLE_ENTRY_PREFIX = 'entry:v1:'
 const BACKFILL_SCAN_COUNT = 500
@@ -227,20 +231,170 @@ function membersForWord(word: string): string[] {
 
 type Redis = NonNullable<ReturnType<typeof getRedis>>
 
+const RENEW_LOCK_SCRIPT = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
+end
+return 0
+`
+
+const COMPLETE_BACKFILL_SCRIPT = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  redis.call('SET', KEYS[2], '1')
+  return 1
+end
+return 0
+`
+
+const RELEASE_LOCK_SCRIPT = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0
+`
+
+const ATOMIC_INDEX_WRITE_SCRIPT = `
+local wordsKey = KEYS[1]
+local metaKey = KEYS[2]
+local revSrcKey = KEYS[3]
+local durableKey = KEYS[4]
+local dirtyKey = KEYS[5]
+
+local word = ARGV[1]
+local score = tonumber(ARGV[2])
+local metaJson = ARGV[3]
+local requireDurable = ARGV[4] == '1'
+local preserveNewer = ARGV[5] == '1'
+local allMembers = cjson.decode(ARGV[6])
+local reverseEntries = cjson.decode(ARGV[7])
+local revKeysJson = ARGV[8]
+
+if requireDurable and redis.call('EXISTS', durableKey) == 0 then
+  redis.call('SREM', dirtyKey, word)
+  return 0
+end
+
+if preserveNewer then
+  local existingScore = redis.call('ZSCORE', wordsKey, word)
+  if existingScore and tonumber(existingScore) > score then
+    redis.call('SREM', dirtyKey, word)
+    return 0
+  end
+end
+
+local prevRaw = redis.call('GET', revSrcKey)
+if prevRaw then
+  local ok, prevKeys = pcall(cjson.decode, prevRaw)
+  if ok and type(prevKeys) == 'table' then
+    for _, key in ipairs(prevKeys) do
+      if type(key) == 'string' and #allMembers > 0 then
+        redis.call('SREM', key, unpack(allMembers))
+      end
+    end
+  end
+end
+
+redis.call('ZADD', wordsKey, score, word)
+redis.call('HSET', metaKey, word, metaJson)
+
+if #reverseEntries > 0 then
+  for _, pair in ipairs(reverseEntries) do
+    local revKey = pair[1]
+    local revMembers = pair[2]
+    if type(revKey) == 'string' and type(revMembers) == 'table' and #revMembers > 0 then
+      redis.call('SADD', revKey, unpack(revMembers))
+    end
+  end
+  redis.call('SET', revSrcKey, revKeysJson)
+else
+  redis.call('DEL', revSrcKey)
+end
+
+redis.call('SREM', dirtyKey, word)
+return 1
+`
+
+const ATOMIC_INDEX_REMOVE_SCRIPT = `
+local wordsKey = KEYS[1]
+local metaKey = KEYS[2]
+local revSrcKey = KEYS[3]
+local dirtyKey = KEYS[4]
+local durableKey = KEYS[5]
+
+local word = ARGV[1]
+local allMembers = cjson.decode(ARGV[2])
+local requireAbsent = ARGV[3] == '1'
+
+if requireAbsent and redis.call('EXISTS', durableKey) == 1 then
+  return 0
+end
+
+local prevRaw = redis.call('GET', revSrcKey)
+if prevRaw then
+  local ok, prevKeys = pcall(cjson.decode, prevRaw)
+  if ok and type(prevKeys) == 'table' then
+    for _, key in ipairs(prevKeys) do
+      if type(key) == 'string' and #allMembers > 0 then
+        redis.call('SREM', key, unpack(allMembers))
+      end
+    end
+  end
+end
+
+redis.call('ZREM', wordsKey, word)
+redis.call('HDEL', metaKey, word)
+redis.call('DEL', revSrcKey)
+redis.call('SREM', dirtyKey, word)
+return 1
+`
+
+export interface IndexWriteOptions {
+  /** Abort atomically if `entry:v1:{word}` no longer exists (e.g. concurrent withdrawal). */
+  requireDurable?: boolean
+  /** Abort atomically if `corpus:v1:words` already holds a strictly newer score. */
+  preserveNewer?: boolean
+}
+
 async function writeIndexedEntry(
   redis: Redis,
   word: string,
   entry: WordEntry,
-  languages: LanguageCode[]
-): Promise<void> {
+  languages: LanguageCode[],
+  options: IndexWriteOptions = {}
+): Promise<boolean> {
   const meta = buildMeta(entry, languages)
   const reverse = reverseRelationships(entry, languages)
-  const previous = parseStringArray(await redis.get(`${CORPUS_REV_SOURCE_PREFIX}${word}`))
+  const score = lastmodMs(entry)
   const members = membersForWord(word)
+  const durableKey = `${DURABLE_ENTRY_PREFIX}${word}`
+  if (typeof redis.eval === 'function') {
+    const written = await redis.eval(
+      ATOMIC_INDEX_WRITE_SCRIPT,
+      [
+        CORPUS_WORDS_KEY,
+        CORPUS_META_KEY,
+        `${CORPUS_REV_SOURCE_PREFIX}${word}`,
+        durableKey,
+        CORPUS_DIRTY_KEY,
+      ],
+      [
+        word,
+        String(score),
+        JSON.stringify(meta),
+        options.requireDurable ? '1' : '0',
+        options.preserveNewer ? '1' : '0',
+        JSON.stringify(members),
+        JSON.stringify([...reverse].map(([key, setMembers]) => [key, [...setMembers]])),
+        JSON.stringify([...reverse.keys()]),
+      ]
+    )
+    return Number(written) === 1
+  }
+  const previous = parseStringArray(await redis.get(`${CORPUS_REV_SOURCE_PREFIX}${word}`))
   if (typeof redis.pipeline === 'function') {
     const pipeline = redis.pipeline()
     for (const key of previous) pipeline.srem(key, ...members)
-    pipeline.zadd(CORPUS_WORDS_KEY, { score: lastmodMs(entry), member: word })
+    pipeline.zadd(CORPUS_WORDS_KEY, { score, member: word })
     pipeline.hset(CORPUS_META_KEY, { [word]: JSON.stringify(meta) })
     for (const [key, setMembers] of reverse) {
       const [first, ...rest] = [...setMembers]
@@ -252,13 +406,13 @@ async function writeIndexedEntry(
       pipeline.del(`${CORPUS_REV_SOURCE_PREFIX}${word}`)
     }
     await pipeline.exec()
-    return
+    return true
   }
   if (previous.length) {
     await Promise.all(previous.map((key) => redis.srem(key, ...members)))
   }
   await Promise.all([
-    redis.zadd(CORPUS_WORDS_KEY, { score: lastmodMs(entry), member: word }),
+    redis.zadd(CORPUS_WORDS_KEY, { score, member: word }),
     redis.hset(CORPUS_META_KEY, { [word]: JSON.stringify(meta) }),
     ...[...reverse].map(([key, setMembers]) => {
       const [first, ...rest] = [...setMembers]
@@ -268,10 +422,21 @@ async function writeIndexedEntry(
       ? redis.set(`${CORPUS_REV_SOURCE_PREFIX}${word}`, JSON.stringify([...reverse.keys()]))
       : redis.del(`${CORPUS_REV_SOURCE_PREFIX}${word}`),
   ])
+  return true
+}
+
+/** Record a word whose live index write/removal failed so the next corpus read reconciles it. */
+export async function markCorpusWordDirty(word: string): Promise<void> {
+  const redis = getRedis()
+  if (!redis || typeof word !== 'string' || !isValidWord(word)) return
+  await redis.sadd(CORPUS_DIRTY_KEY, canonicalizeWord(word))
 }
 
 /** Index or re-index one durable entry; entries with no publishable language are removed. */
-export async function recordPublishedEntry(entry: WordEntry): Promise<void> {
+export async function recordPublishedEntry(
+  entry: WordEntry,
+  options?: IndexWriteOptions
+): Promise<void> {
   const redis = getRedis()
   if (!redis || !entry || typeof entry.word !== 'string' || !isValidWord(entry.word)) return
   const word = canonicalizeWord(entry.word)
@@ -280,16 +445,34 @@ export async function recordPublishedEntry(entry: WordEntry): Promise<void> {
     await removePublishedEntry(word)
     return
   }
-  await writeIndexedEntry(redis, word, entry, languages)
+  await writeIndexedEntry(redis, word, entry, languages, options)
 }
 
-/** Remove a word and every reverse relationship it contributed. */
-export async function removePublishedEntry(word: string): Promise<void> {
+/** Remove a word and every reverse relationship it contributed atomically. */
+export async function removePublishedEntry(
+  word: string,
+  options?: { requireAbsent?: boolean }
+): Promise<void> {
   const redis = getRedis()
   if (!redis) return
   const normalized = canonicalizeWord(word)
-  const previous = parseStringArray(await redis.get(`${CORPUS_REV_SOURCE_PREFIX}${normalized}`))
   const members = membersForWord(normalized)
+  const durableKey = `${DURABLE_ENTRY_PREFIX}${normalized}`
+  if (typeof redis.eval === 'function') {
+    await redis.eval(
+      ATOMIC_INDEX_REMOVE_SCRIPT,
+      [
+        CORPUS_WORDS_KEY,
+        CORPUS_META_KEY,
+        `${CORPUS_REV_SOURCE_PREFIX}${normalized}`,
+        CORPUS_DIRTY_KEY,
+        durableKey,
+      ],
+      [normalized, JSON.stringify(members), options?.requireAbsent ? '1' : '0']
+    )
+    return
+  }
+  const previous = parseStringArray(await redis.get(`${CORPUS_REV_SOURCE_PREFIX}${normalized}`))
   if (typeof redis.pipeline === 'function') {
     const pipeline = redis.pipeline()
     for (const key of previous) pipeline.srem(key, ...members)
@@ -346,16 +529,56 @@ function parseMeta(word: string, value: unknown): CorpusEntry | null {
   }
 }
 
-async function readExistingMeta(redis: Redis, word: string): Promise<CorpusEntry | null> {
-  const values = await redis.hmget<Record<string, unknown>>(CORPUS_META_KEY, word)
-  return values ? parseMeta(word, values[word]) : null
+async function renewBackfillLock(redis: Redis, token: string): Promise<boolean> {
+  if (typeof redis.eval === 'function') {
+    const renewed = await redis.eval(
+      RENEW_LOCK_SCRIPT,
+      [CORPUS_BACKFILL_LOCK_KEY],
+      [token, BACKFILL_LOCK_TTL_SECONDS]
+    )
+    return Number(renewed) === 1
+  }
+  if ((await redis.get(CORPUS_BACKFILL_LOCK_KEY)) !== token) return false
+  if (typeof redis.expire === 'function') {
+    await redis.expire(CORPUS_BACKFILL_LOCK_KEY, BACKFILL_LOCK_TTL_SECONDS)
+  }
+  return true
+}
+
+async function completeBackfillIfLockHeld(redis: Redis, token: string): Promise<boolean> {
+  if (typeof redis.eval === 'function') {
+    const completed = await redis.eval(
+      COMPLETE_BACKFILL_SCRIPT,
+      [CORPUS_BACKFILL_LOCK_KEY, CORPUS_BACKFILL_MARKER_KEY],
+      [token]
+    )
+    return Number(completed) === 1
+  }
+  if ((await redis.get(CORPUS_BACKFILL_LOCK_KEY)) !== token) return false
+  await redis.set(CORPUS_BACKFILL_MARKER_KEY, 1)
+  return true
+}
+
+async function releaseBackfillLock(redis: Redis, token: string): Promise<void> {
+  try {
+    if (typeof redis.eval === 'function') {
+      await redis.eval(RELEASE_LOCK_SCRIPT, [CORPUS_BACKFILL_LOCK_KEY], [token])
+      return
+    }
+    if ((await redis.get(CORPUS_BACKFILL_LOCK_KEY)) === token) {
+      await redis.del(CORPUS_BACKFILL_LOCK_KEY)
+    }
+  } catch {
+    // Lock auto-expires via TTL — safe to ignore
+  }
 }
 
 /**
  * Rebuild the index from every durable entry (no batch cap) and clear the
  * expiry of entries written under the old one-year TTL. Coordinated with an
- * owner-token lock; the durable completion marker is set only after a full
- * SCAN completes cleanly without errors. Errors propagate.
+ * atomic owner-token lease renewed on every SCAN step; the durable completion
+ * marker is set atomically only if the lock is still held after a full SCAN
+ * completes cleanly without errors. Errors propagate.
  */
 export async function backfillPublishedCorpus(): Promise<number> {
   const redis = getRedis()
@@ -371,6 +594,9 @@ export async function backfillPublishedCorpus(): Promise<number> {
     if (await redis.exists(CORPUS_BACKFILL_MARKER_KEY)) return 0
     let cursor = '0'
     do {
+      if (!(await renewBackfillLock(redis, token))) {
+        throw new Error('Corpus backfill lock lost')
+      }
       const [nextCursor, keys] = await redis.scan(cursor, {
         match: `${DURABLE_ENTRY_PREFIX}*`,
         count: BACKFILL_SCAN_COUNT,
@@ -389,33 +615,66 @@ export async function backfillPublishedCorpus(): Promise<number> {
             // Entries written before durable entries stopped expiring still carry
             // their one-year TTL; the one-time backfill clears it.
             await redis.persist(durableKey)
-            // Re-verify the durable entry still exists (not concurrently withdrawn)
-            // and never overwrite a newer live corpus:v1:meta record.
-            const liveRaw = await redis.get(durableKey)
-            if (!liveRaw) return
-            const liveParsed = WordEntrySchema.safeParse(liveRaw)
-            if (!liveParsed.success || liveParsed.data.word !== word) return
-            const entry = liveParsed.data as WordEntry
+            const entry = parsed.data as WordEntry
             const languages = getPublishableLanguages(entry)
             if (!languages.length) return
-            const existingMeta = await readExistingMeta(redis, word)
-            if (existingMeta && Date.parse(existingMeta.lastmod) > lastmodMs(entry)) return
-            await writeIndexedEntry(redis, word, entry, languages)
-            indexed++
+            const wrote = await writeIndexedEntry(redis, word, entry, languages, {
+              requireDurable: true,
+              preserveNewer: true,
+            })
+            if (wrote) indexed++
           })
         )
       }
     } while (cursor !== '0')
-    await redis.set(CORPUS_BACKFILL_MARKER_KEY, 1)
+    if (!(await completeBackfillIfLockHeld(redis, token))) {
+      throw new Error('Corpus backfill lock lost')
+    }
     return indexed
   } finally {
-    try {
-      if ((await redis.get(CORPUS_BACKFILL_LOCK_KEY)) === token) {
-        await redis.del(CORPUS_BACKFILL_LOCK_KEY)
-      }
-    } catch {
-      // Lock auto-expires via TTL — safe to ignore
-    }
+    await releaseBackfillLock(redis, token)
+  }
+}
+
+async function reconcileDirtyCorpusWords(redis: Redis): Promise<void> {
+  const dirtyRaw = await redis.smembers<unknown[]>(CORPUS_DIRTY_KEY)
+  if (!dirtyRaw?.length) return
+  const dirtyWords = [
+    ...new Set(
+      dirtyRaw
+        .map((item) => (typeof item === 'string' ? canonicalizeWord(item) : ''))
+        .filter(isValidWord)
+    ),
+  ]
+  if (!dirtyWords.length) return
+  for (let start = 0; start < dirtyWords.length; start += BACKFILL_READ_BATCH) {
+    const batch = dirtyWords.slice(start, start + BACKFILL_READ_BATCH)
+    const keys = batch.map((word) => `${DURABLE_ENTRY_PREFIX}${word}`)
+    const values = await redis.mget<unknown[]>(...keys)
+    await Promise.all(
+      batch.map(async (word, index) => {
+        const raw = values[index]
+        if (!raw) {
+          await removePublishedEntry(word, { requireAbsent: true })
+          return
+        }
+        const parsed = WordEntrySchema.safeParse(raw)
+        if (!parsed.success || parsed.data.word !== word) {
+          await removePublishedEntry(word)
+          return
+        }
+        const entry = parsed.data as WordEntry
+        const languages = getPublishableLanguages(entry)
+        if (!languages.length) {
+          await removePublishedEntry(word)
+          return
+        }
+        await writeIndexedEntry(redis, word, entry, languages, {
+          requireDurable: true,
+          preserveNewer: true,
+        })
+      })
+    )
   }
 }
 
@@ -429,15 +688,37 @@ function pairs(value: unknown[]): Array<[string, number]> {
 
 /**
  * The complete published corpus, most recently changed first. Redis errors
- * propagate so callers wrapped in unstable_cache keep their last good snapshot;
- * only an unconfigured Redis (local/CI) yields an empty corpus.
+ * and in-progress backfills propagate so callers wrapped in unstable_cache
+ * keep their last good snapshot instead of caching an incomplete corpus; only
+ * an unconfigured Redis (local/CI) yields an empty corpus.
  */
-export async function getPublishedCorpus(): Promise<CorpusEntry[]> {
+export async function getPublishedCorpus(options?: {
+  waitAttempts?: number
+  waitIntervalMs?: number
+}): Promise<CorpusEntry[]> {
   const redis = getRedis()
   if (!redis) return []
   if (!(await redis.exists(CORPUS_BACKFILL_MARKER_KEY))) {
     await backfillPublishedCorpus()
+    if (!(await redis.exists(CORPUS_BACKFILL_MARKER_KEY))) {
+      const waitAttempts = options?.waitAttempts ?? BACKFILL_WAIT_ATTEMPTS
+      const waitIntervalMs = options?.waitIntervalMs ?? BACKFILL_WAIT_INTERVAL_MS
+      let completed = false
+      for (let attempt = 0; attempt < waitAttempts; attempt++) {
+        if (waitIntervalMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, waitIntervalMs))
+        }
+        if (await redis.exists(CORPUS_BACKFILL_MARKER_KEY)) {
+          completed = true
+          break
+        }
+      }
+      if (!completed) {
+        throw new Error('Corpus backfill in progress')
+      }
+    }
   }
+  await reconcileDirtyCorpusWords(redis)
   const [ranked, meta] = await Promise.all([
     redis.zrange<unknown[]>(CORPUS_WORDS_KEY, 0, -1, { rev: true, withScores: true }),
     redis.hgetall<Record<string, unknown>>(CORPUS_META_KEY),

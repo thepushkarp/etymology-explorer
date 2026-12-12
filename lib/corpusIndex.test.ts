@@ -139,6 +139,117 @@ function createCorpusRedis() {
       return removed
     }),
     smembers: track('smembers', async (key: string) => [...(sets.get(key) ?? [])]),
+    expire: track('expire', async (key: string) => (allKeys().includes(key) ? 1 : 0)),
+    eval: track('eval', async (script: string, keys: string[], args: (string | number)[]) => {
+      // Lock lease renewal: if GET(KEYS[1]) == ARGV[1] then EXPIRE else 0
+      if (script.includes("redis.call('EXPIRE', KEYS[1]")) {
+        return strings.get(keys[0]) === String(args[0]) ? 1 : 0
+      }
+      // Atomic backfill completion: if GET(KEYS[1]) == ARGV[1] then SET(KEYS[2], '1')
+      if (script.includes("redis.call('SET', KEYS[2], '1')")) {
+        if (strings.get(keys[0]) !== String(args[0])) return 0
+        strings.set(keys[1], '1')
+        return 1
+      }
+      // Atomic lock release: if GET(KEYS[1]) == ARGV[1] then DEL(KEYS[1])
+      if (script.includes("return redis.call('DEL', KEYS[1])")) {
+        if (strings.get(keys[0]) !== String(args[0])) return 0
+        return strings.delete(keys[0]) ? 1 : 0
+      }
+      // Atomic index write
+      if (script.includes("redis.call('ZADD', wordsKey")) {
+        const [wordsKey, metaKey, revSrcKey, durableKey, dirtyKey] = keys
+        const word = String(args[0])
+        const score = Number(args[1])
+        const metaJson = String(args[2])
+        const requireDurable = String(args[3]) === '1'
+        const preserveNewer = String(args[4]) === '1'
+        const allMembers = JSON.parse(String(args[5])) as string[]
+        const reverseEntries = JSON.parse(String(args[6])) as Array<[string, string[]]>
+        const revKeysJson = String(args[7])
+        if (requireDurable && !strings.has(durableKey)) {
+          sets.get(dirtyKey)?.delete(word)
+          if (sets.get(dirtyKey)?.size === 0) sets.delete(dirtyKey)
+          return 0
+        }
+        const existingScore = zsets.get(wordsKey)?.get(word)
+        if (preserveNewer && existingScore !== undefined && existingScore > score) {
+          sets.get(dirtyKey)?.delete(word)
+          if (sets.get(dirtyKey)?.size === 0) sets.delete(dirtyKey)
+          return 0
+        }
+        const prevRaw = strings.get(revSrcKey)
+        if (prevRaw) {
+          try {
+            const prevKeys = JSON.parse(prevRaw)
+            if (Array.isArray(prevKeys)) {
+              for (const key of prevKeys) {
+                const set = sets.get(String(key))
+                if (set) {
+                  for (const member of allMembers) set.delete(member)
+                  if (!set.size) sets.delete(String(key))
+                }
+              }
+            }
+          } catch {
+            // ignore malformed
+          }
+        }
+        const zset = zsets.get(wordsKey) ?? new Map<string, number>()
+        zset.set(word, score)
+        zsets.set(wordsKey, zset)
+        const hash = hashes.get(metaKey) ?? new Map<string, string>()
+        hash.set(word, metaJson)
+        hashes.set(metaKey, hash)
+        if (reverseEntries.length) {
+          for (const [revKey, revMembers] of reverseEntries) {
+            const set = sets.get(revKey) ?? new Set<string>()
+            for (const member of revMembers) set.add(member)
+            sets.set(revKey, set)
+          }
+          strings.set(revSrcKey, revKeysJson)
+        } else {
+          strings.delete(revSrcKey)
+        }
+        sets.get(dirtyKey)?.delete(word)
+        if (sets.get(dirtyKey)?.size === 0) sets.delete(dirtyKey)
+        return 1
+      }
+      // Atomic index removal
+      if (script.includes("redis.call('ZREM', wordsKey")) {
+        const [wordsKey, metaKey, revSrcKey, dirtyKey, durableKey] = keys
+        const word = String(args[0])
+        const allMembers = JSON.parse(String(args[1])) as string[]
+        const requireAbsent = String(args[2]) === '1'
+        if (requireAbsent && strings.has(durableKey)) return 0
+        const prevRaw = strings.get(revSrcKey)
+        if (prevRaw) {
+          try {
+            const prevKeys = JSON.parse(prevRaw)
+            if (Array.isArray(prevKeys)) {
+              for (const key of prevKeys) {
+                const set = sets.get(String(key))
+                if (set) {
+                  for (const member of allMembers) set.delete(member)
+                  if (!set.size) sets.delete(String(key))
+                }
+              }
+            }
+          } catch {
+            // ignore malformed
+          }
+        }
+        const zset = zsets.get(wordsKey)
+        zset?.delete(word)
+        if (zset && !zset.size) zsets.delete(wordsKey)
+        hashes.get(metaKey)?.delete(word)
+        strings.delete(revSrcKey)
+        sets.get(dirtyKey)?.delete(word)
+        if (sets.get(dirtyKey)?.size === 0) sets.delete(dirtyKey)
+        return 1
+      }
+      throw new Error(`Unexpected Lua script: ${script}`)
+    }),
     pipeline: track('pipeline', () => {
       const ops: Array<() => Promise<unknown>> = []
       const builder = {
@@ -236,6 +347,7 @@ mock.module('@/lib/redis', () => ({ getRedis: () => currentRedis }))
 const {
   CORPUS_BACKFILL_LOCK_KEY,
   CORPUS_BACKFILL_MARKER_KEY,
+  CORPUS_DIRTY_KEY,
   CORPUS_META_KEY,
   CORPUS_WORDS_KEY,
   MAX_REVERSE_KEYS_PER_ENTRY,
@@ -247,6 +359,7 @@ const {
   getPublishedWordsByLanguage,
   getReverseRelatedWords,
   isPublishableResult,
+  markCorpusWordDirty,
   recordPublishedEntry,
   removePublishedEntry,
   resolvePrimaryPublishedLanguage,
@@ -414,7 +527,7 @@ describe('write-time index', () => {
       { tracedAt: '2026-12-05T10:00:00.000Z' }
     )
     await recordPublishedEntry(chef)
-    expect(redis.calls).toContain('pipeline')
+    expect(redis.calls).toContain('eval')
     expect(redis.zsets.get(CORPUS_WORDS_KEY)?.get('chef')).toBe(Date.parse(chef.tracedAt))
     const meta = JSON.parse(redis.hashes.get(CORPUS_META_KEY)!.get('chef')!)
     expect(meta).toMatchObject({
@@ -569,15 +682,55 @@ describe('corpus reads', () => {
     expect(redis.strings.has(CORPUS_BACKFILL_MARKER_KEY)).toBe(true)
   })
 
-  test('concurrent backfill skips while lock is held without marking completion', async () => {
+  test('concurrent backfill throws instead of returning an incomplete corpus, and succeeds once marker appears', async () => {
     redis.strings.set('entry:v1:chat', JSON.stringify(entry('chat', [result('chat')])))
     redis.strings.set(CORPUS_BACKFILL_LOCK_KEY, 'other-worker-token')
     expect(await backfillPublishedCorpus()).toBe(0)
     expect(redis.strings.has(CORPUS_BACKFILL_MARKER_KEY)).toBe(false)
     expect(redis.strings.get(CORPUS_BACKFILL_LOCK_KEY)).toBe('other-worker-token')
+
+    // Readers MUST NOT receive an empty/partial corpus while backfill is held by another worker.
+    await expect(getPublishedCorpus({ waitAttempts: 2, waitIntervalMs: 1 })).rejects.toThrow(
+      'Corpus backfill in progress'
+    )
+
+    // When the other worker finishes and writes the marker during the poll window, read succeeds.
+    await recordPublishedEntry(entry('chat', [result('chat')]))
+    const originalExists = redis.exists
+    let checks = 0
+    redis.exists = async (key: string) => {
+      if (key === CORPUS_BACKFILL_MARKER_KEY && ++checks >= 3) {
+        redis.strings.set(CORPUS_BACKFILL_MARKER_KEY, '1')
+      }
+      return originalExists(key)
+    }
+    const corpus = await getPublishedCorpus({ waitAttempts: 4, waitIntervalMs: 1 })
+    expect(corpus.map(({ word }) => word)).toEqual(['chat'])
   })
 
-  test('backfill never overwrites a newer live meta entry and never resurrects a withdrawn entry', async () => {
+  test('backfill aborts without setting marker or deleting successor lock if lock lease is lost mid-scan', async () => {
+    redis.strings.set('entry:v1:alpha', JSON.stringify(entry('alpha', [result('alpha')])))
+    redis.strings.set('entry:v1:beta', JSON.stringify(entry('beta', [result('beta')])))
+    redis.strings.set('entry:v1:gamma', JSON.stringify(entry('gamma', [result('gamma')])))
+    const originalScan = redis.scan
+    let scanCalls = 0
+    redis.scan = async (...args) => {
+      const res = await originalScan(...args)
+      scanCalls++
+      if (scanCalls === 1) {
+        // Another worker acquires the lock after ours supposedly expired
+        redis.strings.set(CORPUS_BACKFILL_LOCK_KEY, 'successor-token')
+      }
+      return res
+    }
+
+    await expect(backfillPublishedCorpus()).rejects.toThrow('Corpus backfill lock lost')
+    expect(redis.strings.has(CORPUS_BACKFILL_MARKER_KEY)).toBe(false)
+    // Atomic release must NOT delete the successor's lock
+    expect(redis.strings.get(CORPUS_BACKFILL_LOCK_KEY)).toBe('successor-token')
+  })
+
+  test('backfill atomically preserves newer live meta and never resurrects a word withdrawn after mget', async () => {
     const older = entry('nice', [result('nice', 'en', { lore: 'Old lore text before retrace.' })], {
       tracedAt: '2026-12-01T00:00:00.000Z',
     })
@@ -593,17 +746,35 @@ describe('corpus reads', () => {
     )
     await recordPublishedEntry(newer)
 
-    // Simulate concurrent withdrawal of `withdrawn` right after mget returns it
-    const originalPersist = redis.persist
-    redis.persist = async (key: string) => {
-      if (key === 'entry:v1:withdrawn') redis.strings.delete('entry:v1:withdrawn')
-      return originalPersist(key)
+    // Interleave withdrawal AFTER backfill already read `withdrawn` from mget,
+    // right as the atomic Lua index write runs.
+    const originalEval = redis.eval
+    redis.eval = async (script: string, keys: string[], args: (string | number)[]) => {
+      if (script.includes("redis.call('ZADD', wordsKey") && args[0] === 'withdrawn') {
+        redis.strings.delete('entry:v1:withdrawn')
+      }
+      return originalEval(script, keys, args)
     }
 
     const corpus = await getPublishedCorpus()
     expect(corpus.map(({ word }) => word)).toEqual(['nice'])
     expect(corpus[0].lastmod).toBe('2026-12-05T00:00:00.000Z')
     expect(corpus[0].summary).toContain('Newer live lore text')
+  })
+
+  test('reconciles dirty words from failed live index writes even after backfill marker is set', async () => {
+    redis.strings.set(CORPUS_BACKFILL_MARKER_KEY, '1')
+    const missed = entry('missed', [result('missed', 'en')])
+    redis.strings.set('entry:v1:missed', JSON.stringify(missed))
+    await markCorpusWordDirty('missed')
+    // Also simulate a failed withdrawal removal for a word whose durable key is gone
+    await recordPublishedEntry(entry('ghost', [result('ghost', 'en')]))
+    await markCorpusWordDirty('ghost')
+    expect(redis.sets.get(CORPUS_DIRTY_KEY)?.size).toBe(2)
+
+    const corpus = await getPublishedCorpus()
+    expect(corpus.map(({ word }) => word)).toEqual(['missed'])
+    expect(redis.sets.has(CORPUS_DIRTY_KEY)).toBe(false)
   })
 
   test('rethrows Redis failures so cached snapshots survive, and is empty without Redis', async () => {

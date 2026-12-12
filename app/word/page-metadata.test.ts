@@ -616,6 +616,7 @@ describe('/word/[word] generateMetadata', () => {
     expect(bareMeta.description).toStartWith('A cat.')
     const barePage = await WordPage(paramsFor('chat'))
     expect(barePage.props.children[1].props.children.props.language).toBe('fr')
+    expect(barePage.props.children[1].props.children.props.primaryLanguage).toBe('fr')
 
     const frMeta = await generateMetadata(paramsFor('chat', 'fr'))
     expect(frMeta.alternates?.canonical).toBe('/word/chat')

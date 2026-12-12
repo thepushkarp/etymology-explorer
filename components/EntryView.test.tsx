@@ -269,6 +269,32 @@ describe('EntryView merged entries', () => {
     expect(html).toContain('Other written forms')
     expect(html).not.toContain(encodeURIComponent('書'))
   })
+
+  test('renders sibling language summaries when resolved primaryLanguage is not displayed.languages[0]', () => {
+    const trilingual: WordEntry = {
+      ...entry,
+      word: 'chat',
+      languages: ['en', 'fr', 'it'],
+      entries: {
+        en: etymologyResult({ word: 'chat', language: 'en', definition: 'Informal talk.' }),
+        fr: etymologyResult({ word: 'chat', language: 'fr', definition: 'A domestic cat.' }),
+        it: etymologyResult({ word: 'chat', language: 'it', definition: 'An online chat.' }),
+      },
+    }
+    const html = renderToStaticMarkup(
+      <EntryView
+        entry={trilingual}
+        language="fr"
+        primaryLanguage="fr"
+        publishedTargets={{ chat: ['fr', 'it'] }}
+        languageSummaries
+      />
+    )
+    expect(html).toContain('A domestic cat.')
+    expect(html).toContain('Also in other languages')
+    expect(html).toContain('href="/word/it/chat"')
+    expect(html).toContain('An online chat.')
+  })
 })
 
 test('server rendering respects a requested history and never substitutes an unmatched grouped reading', () => {
