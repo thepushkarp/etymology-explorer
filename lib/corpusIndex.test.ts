@@ -191,7 +191,12 @@ function createCorpusRedis() {
           if (currentRev !== null) return 0
         }
         const existingScore = zsets.get(wordsKey)?.get(word)
-        if (preserveNewer && existingScore !== undefined && existingScore > score) {
+        if (
+          preserveNewer &&
+          expectedRev === '' &&
+          existingScore !== undefined &&
+          existingScore > score
+        ) {
           return 0
         }
         const prevRaw = strings.get(revSrcKey)
@@ -840,6 +845,33 @@ describe('corpus reads', () => {
       expectedRev: 'rev-old',
     })
     expect(redis.zsets.get(CORPUS_WORDS_KEY)?.has('nice')).toBe(true)
+  })
+
+  test('reconciliation accepts an authoritative matching durable revision even when its score is lower than an obsolete index record', async () => {
+    redis.strings.set(CORPUS_BACKFILL_MARKER_KEY, '1')
+    // Obsolete indexed entry B with a higher tracedAt score left behind after failed withdrawal removal
+    const obsoleteB = entry('nice', [result('nice', 'en', { lore: 'Obsolete entry B lore.' })], {
+      tracedAt: '2026-12-10T00:00:00.000Z',
+    })
+    await recordPublishedEntry(obsoleteB)
+
+    // Subsequent authoritative durable entry C with a lower timestamp and matching durrev = rev-C
+    const currentC = entry(
+      'nice',
+      [result('nice', 'en', { lore: 'Authoritative entry C lore.' })],
+      {
+        tracedAt: '2026-12-02T00:00:00.000Z',
+      }
+    )
+    redis.strings.set('entry:v1:nice', JSON.stringify(currentC))
+    await redis.hset(CORPUS_DURREV_KEY, { nice: 'rev-C' })
+    await redis.sadd(CORPUS_DIRTY_KEY, 'nice')
+
+    const corpus = await getPublishedCorpus()
+    expect(corpus).toHaveLength(1)
+    expect(corpus[0].lastmod).toBe('2026-12-02T00:00:00.000Z')
+    expect(corpus[0].summary).toContain('Authoritative entry C lore')
+    expect(redis.sets.has(CORPUS_DIRTY_KEY)).toBe(false)
   })
 
   test('rethrows Redis failures so cached snapshots survive, and is empty without Redis', async () => {

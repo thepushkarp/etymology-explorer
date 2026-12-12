@@ -299,7 +299,7 @@ elseif requireDurable then
   end
 end
 
-if preserveNewer then
+if preserveNewer and expectedRev == '' then
   local existingScore = redis.call('ZSCORE', wordsKey, word)
   if existingScore and tonumber(existingScore) > score then
     return 0
