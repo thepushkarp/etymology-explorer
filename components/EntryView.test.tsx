@@ -306,3 +306,74 @@ test('server rendering respects a requested history and never substitutes an unm
   expect(focused).toContain('The selected white reading.')
   expect(focused).not.toContain('Unrelated haku story.</p>')
 })
+
+describe('EntryView discovery sections', () => {
+  test('renders visible sibling-language summaries on bare multilingual pages with lang and bdi', () => {
+    const multilingual: WordEntry = {
+      ...entry,
+      word: 'chat',
+      languages: ['en', 'fr', 'ur'],
+      entries: {
+        en: etymologyResult({
+          word: 'chat',
+          language: 'en',
+          definition: 'Informal conversation.',
+          lore: 'Shortened from chatter in early modern English. Later adopted for online messaging.',
+        }),
+        fr: etymologyResult({
+          word: 'chat',
+          language: 'fr',
+          definition: 'A domestic cat.',
+          lore: 'From Late Latin cattus, naming the domestic cat. Spread across Europe in late antiquity.',
+        }),
+        ur: etymologyResult({
+          word: 'chat',
+          language: 'ur',
+          definition: 'A roof or ceiling.',
+          lore: 'Inherited from Prakrit and Sanskrit chhattra.',
+        }),
+      },
+    }
+
+    const bare = renderToStaticMarkup(
+      <EntryView
+        entry={multilingual}
+        language="en"
+        languageSummaries
+        publishedTargets={{ chat: ['en', 'fr', 'ur'] }}
+      />
+    )
+    expect(bare).toContain('id="entry-languages"')
+    expect(bare).toContain('Also in other languages')
+    expect(bare).toContain('href="/word/fr/chat"')
+    expect(bare).toContain('From Late Latin cattus, naming the domestic cat.')
+    expect(bare).not.toContain('Spread across Europe in late antiquity.')
+    expect(bare).toContain('href="/word/ur/chat"')
+    expect(bare).toContain('<bdi lang="ur" dir="rtl">chat</bdi>')
+    expect(bare).not.toContain('rel="nofollow"')
+
+    // Explicit language pages do not duplicate the sibling summary block.
+    const explicit = renderToStaticMarkup(<EntryView entry={multilingual} language="fr" />)
+    expect(explicit).not.toContain('id="entry-languages"')
+  })
+
+  test('renders reverse-related descendants linking directly to saved entries and shows traced date', () => {
+    const html = renderToStaticMarkup(
+      <EntryView
+        entry={entry}
+        language="en"
+        publishedTargets={{ telegraph: ['en'], telefon: ['it', 'en'] }}
+        reverseRelated={[
+          { word: 'telegraph', language: 'en' },
+          { word: 'telefon', language: 'en' },
+        ]}
+      />
+    )
+    expect(html).toContain('id="entry-descendants"')
+    expect(html).toContain('Words tracing back to this form')
+    expect(html).toContain('href="/word/telegraph"')
+    expect(html).toContain('href="/word/en/telefon"')
+    expect(html).not.toContain('rel="nofollow"')
+    expect(html).toContain('Traced ')
+  })
+})

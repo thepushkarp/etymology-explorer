@@ -56,8 +56,7 @@ export const CONFIG = {
     dailyQueryLimit: 950,
   },
 
-  // Cache TTLs (seconds)
-  etymologyCacheTTL: 365 * 24 * 60 * 60, // durable corpus: 1 year
+  // Cache TTLs (seconds). Durable word entries (entry:v1:*) carry no physical TTL.
   wordPageCacheTTL: 24 * 60 * 60, // Next.js Data Cache for validated hits (invalidated on write via revalidateTag)
   incompleteEtymologyCacheTTL: 5 * 60,
   transientFailureCooldownSeconds: 60, // shorter retry cooldown for transient network/LLM blips; word lock prevents stampedes

@@ -22,6 +22,10 @@ interface EtymologyCardProps {
   navigation?: ReactNode
   subheader?: ReactNode
   pronunciationWord?: string
+  /** Saved entries show when they were traced. */
+  tracedAt?: string
+  /** Saved-corpus sections (reverse relationships, sibling languages) placed after the kin. */
+  corpusSections?: ReactNode
 }
 
 export const EtymologyCard = memo(function EtymologyCard({
@@ -32,8 +36,9 @@ export const EtymologyCard = memo(function EtymologyCard({
   navigation,
   subheader,
   pronunciationWord,
+  tracedAt,
+  corpusSections,
 }: EtymologyCardProps) {
-  const isEnglish = result.language === 'en'
   const hasAncestry = result.ancestryGraph.branches.length > 0
   const { lead, rest } = splitOriginStory(result.lore)
   const wikipedia = result.rawSources?.wikipedia
@@ -48,6 +53,7 @@ export const EtymologyCard = memo(function EtymologyCard({
         subheader={subheader}
         pending={pending}
         pronunciationWord={pronunciationWord}
+        tracedAt={tracedAt}
       />
 
       {(hasAncestry || pending) && (
@@ -92,11 +98,16 @@ export const EtymologyCard = memo(function EtymologyCard({
         <ModernUsageSection modernUsage={result.modernUsage} />
       )}
 
-      {/* Suggestion strings carry no language identity, and word links resolve
-          to English pages, so only English entries can offer them as links. */}
-      {isEnglish && result.suggestions && <RelatedWordsSection suggestions={result.suggestions} />}
+      {/* Suggestion strings carry no language identity: English entries link
+          them to English pages, and other languages show only suggestions that a
+          saved entry in the same language corroborates. */}
+      {result.suggestions && (
+        <RelatedWordsSection suggestions={result.suggestions} language={result.language} />
+      )}
 
-      <KinSection roots={result.roots} linkable={isEnglish} />
+      <KinSection roots={result.roots} language={result.language} />
+
+      {corpusSections}
 
       {wikipedia && (
         <ContextSection

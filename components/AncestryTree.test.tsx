@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { AncestryTree, ancestryLinkTarget } from './AncestryTree'
+import { PublishedTargetsProvider } from './PublishedTargets'
 import type { AncestryStage } from '@/lib/types'
 
 describe('ancestry links', () => {
@@ -155,5 +156,57 @@ describe('AncestryTree nodes', () => {
     expect(markup).not.toContain('id="tree-details"')
     expect(markup).not.toContain('from Old Norse vindauga')
     expect(markup).not.toContain('href=')
+  })
+
+  test('renders a visible semantic lineage list in server HTML with reconstructed marks and gated ancestor links', () => {
+    const markup = renderToStaticMarkup(
+      <PublishedTargetsProvider targets={{ जंगल: ['hi'], forest: ['en'] }}>
+        <AncestryTree
+          word="jungle"
+          language="en"
+          graph={{
+            branches: [
+              {
+                root: 'jungle',
+                stages: [
+                  {
+                    stage: 'Proto-Indo-European',
+                    form: 'ghengh',
+                    note: 'step',
+                    isReconstructed: true,
+                  },
+                  {
+                    stage: 'Sanskrit',
+                    form: 'जङ्गल',
+                    note: 'dry ground',
+                    confidence: 'medium',
+                    transliteration: 'jaṅgala',
+                  },
+                  {
+                    stage: 'Hindi',
+                    form: 'जंगल',
+                    note: 'forest',
+                    confidence: 'high',
+                  },
+                ],
+              },
+            ],
+          }}
+        />
+      </PublishedTargetsProvider>
+    )
+
+    expect(markup).toContain('data-lineage-trail="true"')
+    expect(markup).toContain('<ol')
+    expect(markup).not.toContain('display:none')
+    expect(markup).toContain('*ghengh')
+    expect(markup).toContain('(reconstructed)')
+    expect(markup).toContain('(jaṅgala)')
+    // Published primary-language Hindi ancestor links bare without rel="nofollow".
+    expect(markup).toContain(`href="/word/${encodeURIComponent('जंगल')}"`)
+    expect(markup).not.toContain(`href="/word/${encodeURIComponent('जंगल')}" rel="nofollow"`)
+    // Untraced attested Sanskrit ancestor keeps a clickable link with rel="nofollow".
+    expect(markup).toContain(`href="/word/sa/${encodeURIComponent('जङ्गल')}"`)
+    expect(markup).toContain('rel="nofollow"')
   })
 })
