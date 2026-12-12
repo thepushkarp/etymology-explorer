@@ -1,12 +1,15 @@
 'use client'
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { AncestryGraph, AncestryStage, ScriptTarget } from '@/lib/types'
+import type { AncestryGraph, AncestryStage } from '@/lib/types'
 import { LANGUAGES, languageFromName, type LanguageCode } from '@/lib/languages'
 import { sourceLabel } from '@/lib/sourceLabels'
-import { isValidWord } from '@/lib/validation'
+import { ancestryLinkTarget, gateWordLink, type PublishedTargets } from '@/lib/wordLinks'
+import { usePublishedTargets } from './PublishedTargets'
 import { WordLink } from './WordLink'
 import { FormText } from './etymology-card/StoryText'
+
+export { ancestryLinkTarget }
 
 interface AncestryTreeProps {
   graph: AncestryGraph
@@ -93,24 +96,6 @@ const EMPTY_OFFSETS: Record<string, Offset> = {}
 /** Reconstructed and model-inferred forms are not directly attested in the sources. */
 function isAttested(stage?: AncestryStage): boolean {
   return !stage || (!stage.isReconstructed && stage.confidence !== 'low')
-}
-
-export function ancestryLinkTarget(stage: AncestryStage): ScriptTarget | undefined {
-  const language = languageFromName(stage.stage)
-  if (
-    !language ||
-    stage.isReconstructed ||
-    stage.confidence === 'low' ||
-    !(
-      stage.confidence === 'high' ||
-      stage.confidence === 'medium' ||
-      stage.evidence?.some((item) => item.snippet.trim())
-    ) ||
-    /^-|-$/.test(stage.form.trim()) ||
-    !isValidWord(stage.form)
-  )
-    return undefined
-  return { word: stage.form, language }
 }
 
 function provenance(stage?: AncestryStage): string | null {
@@ -710,14 +695,120 @@ export const AncestryTree = memo(function AncestryTree({
         )}
       </div>
       {openNode && <TreeDetails node={openNode} onClose={() => setOpenKey(null)} />}
+      <LineageTrail
+        split={split}
+        columns={columns}
+        tail={tail}
+        roots={graph.branches.map((branch) => branch.root)}
+      />
     </div>
   )
 })
 
+function trailLink(node: TreeNode, targets: PublishedTargets | undefined) {
+  const target = node.kind === 'stage' && node.source ? ancestryLinkTarget(node.source) : undefined
+  if (!target) return undefined
+  const link = gateWordLink(targets, target.word, target.language, { qualify: true })
+  return link ? { ...link, word: target.word, lang: target.language } : undefined
+}
+
+/**
+ * The lineage as plain, ordered text in the server HTML: every stage's
+ * language, form, romanization and reconstruction mark, oldest first. It reads
+ * well without the interactive tree, for screen readers and crawlers alike.
+ */
+function LineageTrail({
+  split,
+  columns,
+  tail,
+  roots,
+}: {
+  split: boolean
+  columns: TreeNode[][]
+  tail: TreeNode[]
+  roots: string[]
+}) {
+  const targets = usePublishedTargets()
+  const lists = split
+    ? [
+        ...columns.map((column, index) => ({
+          key: `b${index}`,
+          root: roots[index],
+          nodes: column,
+        })),
+        { key: 'tail', root: undefined, nodes: tail },
+      ]
+    : [{ key: 'all', root: undefined, nodes: [...(columns[0] ?? []), ...tail] }]
+
+  return (
+    <div data-lineage-trail className="mx-auto mt-8 max-w-prose border-t border-rule pt-4">
+      <h3 className="label mb-3">Lineage in brief</h3>
+      <div className="space-y-2">
+        {lists.map(({ key, root, nodes }) => (
+          <div key={key} className="text-sm leading-relaxed">
+            {root && (
+              <p className="font-serif italic text-muted">
+                From <FormText text={root} />
+              </p>
+            )}
+            <ol
+              aria-label={root ? `Lineage of ${root}, oldest first` : 'Lineage, oldest first'}
+              className="flex flex-wrap items-baseline gap-x-2 gap-y-1"
+            >
+              {nodes.map((node, index) => {
+                const reconstructed = node.source?.isReconstructed === true
+                const link = trailLink(node, targets)
+                const form = (
+                  <FormText
+                    text={reconstructed && !node.form.startsWith('*') ? `*${node.form}` : node.form}
+                    language={node.language}
+                  />
+                )
+                return (
+                  <li key={node.key} className="inline-flex items-baseline gap-1.5">
+                    {index > 0 && (
+                      <span aria-hidden="true" className="text-faint">
+                        →
+                      </span>
+                    )}
+                    <span className="text-muted">{node.stage}</span>
+                    <span
+                      className={`font-serif text-ink ${node.kind === 'final' ? '' : 'italic'}`}
+                    >
+                      {link ? (
+                        <WordLink
+                          word={link.word}
+                          language={link.language}
+                          lang={link.lang}
+                          rel={link.rel}
+                        >
+                          {form}
+                        </WordLink>
+                      ) : (
+                        form
+                      )}
+                    </span>
+                    {reconstructed && <span className="sr-only">(reconstructed)</span>}
+                    {node.transliteration && (
+                      <span lang="en" dir="ltr" className="font-serif text-muted">
+                        ({node.transliteration})
+                      </span>
+                    )}
+                  </li>
+                )
+              })}
+            </ol>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 function TreeDetails({ node, onClose }: { node: TreeNode; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null)
   const line = provenance(node.source)
-  const target = node.kind === 'stage' && node.source ? ancestryLinkTarget(node.source) : undefined
+  const link = trailLink(node, usePublishedTargets())
 
   useEffect(() => {
     if (node.kind !== 'final') {
@@ -757,8 +848,8 @@ function TreeDetails({ node, onClose }: { node: TreeNode; onClose: () => void })
       </p>
       <p className="mt-1 font-serif text-lg">
         <em className={node.kind === 'final' ? 'not-italic' : ''}>
-          {target ? (
-            <WordLink word={target.word} language={target.language}>
+          {link ? (
+            <WordLink word={link.word} language={link.language} lang={link.lang} rel={link.rel}>
               <FormText text={node.form} language={node.language} />
             </WordLink>
           ) : (

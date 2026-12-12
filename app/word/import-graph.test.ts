@@ -3,13 +3,29 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 
 /**
- * Budget invariant: crawler traffic to /word/[word] must NEVER trigger LLM
- * spend. This test statically walks the transitive import graph of the word
- * page and asserts the research/LLM pipeline modules are absent.
+ * Budget invariant: crawler traffic to public pages and discovery routes must
+ * NEVER trigger LLM spend. This test statically walks the transitive import
+ * graph of every crawler-facing route and asserts the research/LLM pipeline
+ * modules are absent.
  */
 
 const REPO_ROOT = resolve(import.meta.dir, '..', '..')
-const ENTRY = join(REPO_ROOT, 'app', 'word', '[...segments]', 'page.tsx')
+const FORBIDDEN_MODULES = ['lib/research.ts', 'lib/llm.ts', 'lib/openrouterResponses.ts']
+
+const CRAWLER_ROUTES = [
+  'app/word/[...segments]/page.tsx',
+  'app/page.tsx',
+  'app/layout.tsx',
+  'app/sitemap.ts',
+  'app/words/page.tsx',
+  'app/words/[lang]/page.tsx',
+  'app/og/route.tsx',
+  'app/about/methodology/page.tsx',
+  'app/faq/page.tsx',
+  'app/learn/what-is-etymology/page.tsx',
+  'app/api/lookup-group/route.ts',
+  'app/api/random-word/route.ts',
+]
 
 const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.mts']
 
@@ -62,37 +78,31 @@ function collectModuleGraph(entry: string): Set<string> {
   return visited
 }
 
-describe('/word/[...segments] module graph (LLM spend invariant)', () => {
-  const graph = collectModuleGraph(ENTRY)
-
-  test('cached word pages never import the research or LLM pipeline', () => {
-    expect(graph.has(join(REPO_ROOT, 'lib', 'cache.ts'))).toBe(true)
-    const forbidden = ['lib/research.ts', 'lib/llm.ts', 'lib/openrouterResponses.ts']
-    for (const relativePath of forbidden) {
-      const absolutePath = join(REPO_ROOT, relativePath)
-      // Guard: if the module was renamed, this test must be updated, not skipped
-      expect(existsSync(absolutePath)).toBe(true)
-      expect(graph.has(absolutePath)).toBe(false)
+describe('crawler-facing module graphs (zero LLM spend invariant)', () => {
+  test('every forbidden pipeline module exists at its guarded path', () => {
+    for (const relativePath of FORBIDDEN_MODULES) {
+      // Guard: if a module was renamed, this test must be updated, not skipped.
+      expect(existsSync(join(REPO_ROOT, relativePath))).toBe(true)
     }
   })
-})
 
-describe('/words index module graph (LLM spend invariant)', () => {
-  const entry = join(REPO_ROOT, 'app', 'words', 'page.tsx')
-  const graph = collectModuleGraph(entry)
+  for (const route of CRAWLER_ROUTES) {
+    test(`${route} never imports the research or LLM pipeline`, () => {
+      const entry = join(REPO_ROOT, route)
+      expect(existsSync(entry)).toBe(true)
+      const graph = collectModuleGraph(entry)
+      for (const relativePath of FORBIDDEN_MODULES) {
+        expect(graph.has(join(REPO_ROOT, relativePath))).toBe(false)
+      }
+    })
+  }
 
-  test('the crawlable word index never imports the research or LLM pipeline', () => {
-    expect(graph.has(join(REPO_ROOT, 'lib', 'tracedWords.ts'))).toBe(true)
-    for (const relativePath of ['lib/research.ts', 'lib/llm.ts', 'lib/openrouterResponses.ts']) {
-      expect(graph.has(join(REPO_ROOT, relativePath))).toBe(false)
-    }
-  })
-})
+  test('word pages and corpus hubs stay grounded in cache and corpus modules', () => {
+    const wordGraph = collectModuleGraph(join(REPO_ROOT, 'app/word/[...segments]/page.tsx'))
+    expect(wordGraph.has(join(REPO_ROOT, 'lib/cache.ts'))).toBe(true)
+    expect(wordGraph.has(join(REPO_ROOT, 'lib/corpusIndex.ts'))).toBe(true)
 
-describe('lookup navigation metadata (LLM spend invariant)', () => {
-  const graph = collectModuleGraph(join(REPO_ROOT, 'app/api/lookup-group/route.ts'))
-  test('reads only cached relationships without importing research', () => {
-    for (const file of ['lib/research.ts', 'lib/llm.ts', 'lib/openrouterResponses.ts'])
-      expect(graph.has(join(REPO_ROOT, file))).toBe(false)
+    const wordsGraph = collectModuleGraph(join(REPO_ROOT, 'app/words/page.tsx'))
+    expect(wordsGraph.has(join(REPO_ROOT, 'lib/tracedWords.ts'))).toBe(true)
   })
 })

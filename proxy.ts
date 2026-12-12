@@ -1,8 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { candidateLanguages, isLanguageCode, LANGUAGES, wordPagePath } from '@/lib/languages'
+import {
+  candidateLanguages,
+  isLanguageCode,
+  LANGUAGES,
+  wordPagePath,
+  type LanguageCode,
+} from '@/lib/languages'
 import { getCachedSpellingEntry } from '@/lib/cache'
+import { isNonProductionRequest } from '@/lib/channelRobots'
 import { checkRateLimits, type LimiterName } from '@/lib/rateLimit'
 import { canonicalizeWord, isValidWord } from '@/lib/validation'
+
+export { isNonProductionRequest }
 
 // Proxy enforces coarse per-IP caps across API routes. Strict etymology caps
 // (20/min + 30/day) run in app/api/etymology/route.ts only when a request
@@ -21,60 +30,38 @@ export function legacySearchRedirect(url: URL): string | null {
   return isValidWord(word) ? wordPagePath(word) : null
 }
 
-export async function proxy(request: NextRequest) {
-  const { pathname } = request.nextUrl
+type WordRouteResolution =
+  | { kind: 'not_word_route' }
+  | { kind: 'invalid' }
+  | { kind: 'valid'; word: string; language?: LanguageCode }
 
-  const redirectPath = request.method === 'GET' ? legacySearchRedirect(request.nextUrl) : null
-  if (redirectPath) {
-    return NextResponse.redirect(new URL(redirectPath, request.nextUrl), 308)
+/**
+ * Validate `/word/{word}` and `/word/{lang}/{word}` route shapes before Next.js
+ * renders `app/word/[...segments]/loading.tsx` (whose Suspense boundary would
+ * otherwise turn `notFound()` into an HTTP 200 soft-404).
+ */
+export function parseWordRoute(pathname: string): WordRouteResolution {
+  const segments = pathname.split('/').slice(1)
+  if (segments[0] !== 'word') return { kind: 'not_word_route' }
+  if (segments.length !== 2 && segments.length !== 3) return { kind: 'invalid' }
+
+  const language = segments.length === 3 ? segments[1].toLowerCase() : undefined
+  if (language !== undefined && !isLanguageCode(language)) return { kind: 'invalid' }
+
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(segments.at(-1)!)
+  } catch {
+    return { kind: 'invalid' }
   }
 
-  if (request.method === 'GET' || request.method === 'HEAD') {
-    const segments = pathname.split('/').slice(1)
-    const hint = segments.length === 3 ? segments[1].toLowerCase() : undefined
-    if (segments[0] === 'word' && (segments.length === 2 || (hint && isLanguageCode(hint)))) {
-      let word = ''
-      try {
-        word = canonicalizeWord(decodeURIComponent(segments.at(-1)!))
-      } catch {
-        // Invalid encoding is handled by the word page's not-found response.
-      }
-      if (isValidWord(word)) {
-        const language = hint && isLanguageCode(hint) ? hint : undefined
-        const candidates = candidateLanguages(word)
-        const selected = language ?? (candidates.length === 1 ? candidates[0] : undefined)
-        const alias =
-          selected && LANGUAGES[selected].spellingIdentity
-            ? await getCachedSpellingEntry(word, language)
-            : null
-        if (alias) {
-          const destination = new URL(wordPagePath(alias.word, alias.language), request.nextUrl)
-          destination.search = request.nextUrl.search
-          const response = NextResponse.redirect(destination, 307)
-          response.headers.set('Cache-Control', 'private, no-store')
-          return response
-        }
-      }
-    }
-  }
+  const word = canonicalizeWord(decoded)
+  if (!isValidWord(word)) return { kind: 'invalid' }
 
-  if (
-    pathname.startsWith('/api/') &&
-    pathname !== '/api/health' &&
-    pathname !== '/api/changelog' &&
-    pathname !== '/api/github-stars'
-  ) {
-    const blocked = await checkRateLimits(request, limitersFor(pathname))
-    if (blocked) {
-      return NextResponse.json(
-        { success: false, error: 'Too many requests. Please slow down.' },
-        { status: 429, headers: { 'Retry-After': String(blocked.retryAfter) } }
-      )
-    }
-  }
+  return { kind: 'valid', word, language }
+}
 
-  const response = NextResponse.next()
-
+function buildCspHeader(): string {
   // CSP for every matched response (HTML pages and API alike).
   //
   // script-src uses 'unsafe-inline' rather than a hash or nonce because the
@@ -93,7 +80,7 @@ export async function proxy(request: NextRequest) {
     ? "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://va.vercel-scripts.com"
     : "script-src 'self' 'unsafe-inline'"
   const connectSrc = isDev ? "connect-src 'self' ws: wss:" : "connect-src 'self'"
-  const cspDirectives = [
+  return [
     "default-src 'self'",
     scriptSrc,
     "style-src 'self' 'unsafe-inline'",
@@ -105,15 +92,85 @@ export async function proxy(request: NextRequest) {
     "frame-ancestors 'none'",
     "base-uri 'self'",
     "form-action 'self'",
-  ]
-  response.headers.set('Content-Security-Policy', cspDirectives.join('; '))
+  ].join('; ')
+}
 
-  return response
+export async function proxy(request: NextRequest) {
+  const { pathname } = request.nextUrl
+  const nonProduction = isNonProductionRequest(request)
+  const applyNonProdRobots = (response: NextResponse) => {
+    if (nonProduction) response.headers.set('X-Robots-Tag', 'noindex, nofollow')
+    return response
+  }
+
+  const redirectPath = request.method === 'GET' ? legacySearchRedirect(request.nextUrl) : null
+  if (redirectPath) {
+    return applyNonProdRobots(NextResponse.redirect(new URL(redirectPath, request.nextUrl), 308))
+  }
+
+  if (request.method === 'GET' || request.method === 'HEAD') {
+    const wordRoute = parseWordRoute(pathname)
+    if (wordRoute.kind === 'invalid') {
+      const notFound = new NextResponse(request.method === 'HEAD' ? null : 'Not Found', {
+        status: 404,
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'X-Robots-Tag': nonProduction ? 'noindex, nofollow' : 'noindex',
+        },
+      })
+      notFound.headers.set('Content-Security-Policy', buildCspHeader())
+      return notFound
+    }
+
+    if (wordRoute.kind === 'valid') {
+      const { word, language } = wordRoute
+      const candidates = candidateLanguages(word)
+      const selected = language ?? (candidates.length === 1 ? candidates[0] : undefined)
+      const alias =
+        selected && LANGUAGES[selected].spellingIdentity
+          ? await getCachedSpellingEntry(word, language)
+          : null
+      if (alias) {
+        const destination = new URL(wordPagePath(alias.word, alias.language), request.nextUrl)
+        destination.search = request.nextUrl.search
+        const response = NextResponse.redirect(destination, 307)
+        response.headers.set('Cache-Control', 'private, no-store')
+        return applyNonProdRobots(response)
+      }
+    }
+  }
+
+  if (
+    pathname.startsWith('/api/') &&
+    pathname !== '/api/health' &&
+    pathname !== '/api/changelog' &&
+    pathname !== '/api/github-stars'
+  ) {
+    const blocked = await checkRateLimits(request, limitersFor(pathname))
+    if (blocked) {
+      return applyNonProdRobots(
+        NextResponse.json(
+          { success: false, error: 'Too many requests. Please slow down.' },
+          { status: 429, headers: { 'Retry-After': String(blocked.retryAfter) } }
+        )
+      )
+    }
+  }
+
+  const response = NextResponse.next()
+  response.headers.set('Content-Security-Policy', buildCspHeader())
+
+  return applyNonProdRobots(response)
 }
 
 export const config = {
-  // All pages and API routes; skip Next internals and static assets.
+  // All pages, API routes, and discovery files (/sitemap.xml, /llms.txt,
+  // /robots.txt) so beta/preview hosts receive X-Robots-Tag; skip Next
+  // internals and binary/static assets. Keep `/word/:path*` explicit so
+  // malformed word URLs ending in static-looking extensions (`.png`, `.json`,
+  // `.svg`, `.jpg`) never bypass early 404 validation or beta/preview headers.
   matcher: [
-    '/((?!_next/static|_next/image|favicon\\.ico|favicon\\.svg|fonts/|.*\\.(?:png|jpg|jpeg|gif|webp|svg|ico|txt|xml|json|woff2?)$).*)',
+    '/word/:path*',
+    '/((?!_next/static|_next/image|favicon\\.ico|favicon\\.svg|fonts/|.*\\.(?:png|jpg|jpeg|gif|webp|svg|ico|json|woff2?)$).*)',
   ],
 }

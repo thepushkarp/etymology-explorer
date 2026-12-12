@@ -1,5 +1,10 @@
 import { NextResponse } from 'next/server'
+import { isNonProductionRequest } from '@/lib/channelRobots'
 import { SITE_ORIGIN } from '@/lib/site'
+
+// Render dynamically per request host so preview deployments (*.vercel.app) and
+// beta.etymex.com never inherit a build-time static production robots.txt.
+export const dynamic = 'force-dynamic'
 
 // Content-Signal: search engines and AI answer engines may index and cite the
 // pages (search, ai-input); training on them is opted out (ai-train). The
@@ -9,7 +14,18 @@ import { SITE_ORIGIN } from '@/lib/site'
 // Training crawlers that don't read Content-Signal get an explicit Disallow.
 // Google-Extended and Applebot-Extended are robots.txt-only tokens (their
 // owners fetch with Googlebot/Applebot), so this is the only way to opt out of
-// Gemini and Apple model training. The Vercel firewall also denies AI crawlers.
+// Gemini and Apple model training.
+//
+// Keep Vercel firewall rules aligned with `ai-input=yes`: block training bots
+// without inadvertently denying the permitted AI search/answer crawlers below.
+//
+// On beta (`NEXT_PUBLIC_APP_CHANNEL === 'beta'`) and non-production preview
+// hosts (such as `beta.etymex.com` or `*.vercel.app`), we omit the `Sitemap:`
+// directive and send `X-Robots-Tag: noindex, nofollow`, while intentionally
+// keeping `Allow: /` (with `Disallow: /api/`). Blocking crawlers via
+// `Disallow: /` would prevent search engines from reading `X-Robots-Tag` and
+// HTML noindex tags, trapping any previously discovered beta URLs in search
+// results instead of letting them de-index cleanly.
 const TRAINING_CRAWLERS = [
   'GPTBot',
   'ClaudeBot',
@@ -20,22 +36,36 @@ const TRAINING_CRAWLERS = [
   'Bytespider',
 ]
 
-export function GET() {
-  const body = [
+const AI_SEARCH_CRAWLERS = ['OAI-SearchBot', 'ChatGPT-User', 'PerplexityBot', 'Claude-SearchBot']
+
+export function GET(request?: Request) {
+  const nonProduction = isNonProductionRequest(request)
+  const lines = [
     ...TRAINING_CRAWLERS.map((agent) => `User-agent: ${agent}`),
     'Disallow: /',
+    '',
+    ...AI_SEARCH_CRAWLERS.map((agent) => `User-agent: ${agent}`),
+    'Allow: /',
+    'Disallow: /api/',
     '',
     'User-agent: *',
     'Allow: /',
     'Disallow: /api/',
     'Content-Signal: ai-train=no, search=yes, ai-input=yes',
-    `Sitemap: ${SITE_ORIGIN}/sitemap.xml`,
-  ].join('\n')
+  ]
 
-  return new NextResponse(body, {
-    headers: {
-      'Content-Type': 'text/plain; charset=utf-8',
-      'Cache-Control': 'public, max-age=3600',
-    },
-  })
+  if (!nonProduction) {
+    lines.push(`Sitemap: ${SITE_ORIGIN}/sitemap.xml`)
+  }
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'text/plain; charset=utf-8',
+    'Cache-Control': 'public, max-age=3600',
+    Vary: 'Host',
+  }
+  if (nonProduction) {
+    headers['X-Robots-Tag'] = 'noindex, nofollow'
+  }
+
+  return new NextResponse(lines.join('\n'), { headers })
 }

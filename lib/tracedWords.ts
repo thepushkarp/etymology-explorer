@@ -1,106 +1,90 @@
 import { unstable_cache } from 'next/cache'
+import { getCachedEntry } from '@/lib/cache'
 import {
-  ENTRY_PREFIX,
-  ENTRY_SCAN_PATTERN,
-  LEGACY_ETYMOLOGY_PREFIX,
-  LEGACY_BETA_ETYMOLOGY_PREFIX,
-  LEGACY_SCAN_PATTERNS,
-  getCachedEntry,
-} from '@/lib/cache'
-import { safeError } from '@/lib/errorUtils'
-import { SUPPORTED_LANGUAGE_CODES } from '@/lib/languages'
-import { canonicalizeWord } from '@/lib/orthography'
-import { getRedis } from '@/lib/redis'
-import { isValidWord } from '@/lib/validation'
+  CORPUS_SNAPSHOT_TAG,
+  getFeaturedPublishedWords,
+  getPublishedCorpus,
+  type FeaturedWord,
+} from '@/lib/corpusIndex'
+import { PREFERRED_FEATURED_EXAMPLES } from '@/lib/landingExamples'
+import { LANGUAGES, SUPPORTED_LANGUAGE_CODES, type LanguageCode } from '@/lib/languages'
 
-const MAX_TRACED_WORDS = 1000
-const SCAN_BATCH_SIZE = 1000
-// SCAN may return no keys with a nonzero cursor; bound network work too.
-const MAX_SCAN_BATCHES_PER_PREFIX = 100
-
+/**
+ * One published corpus word. Only `word` is guaranteed so older callers and
+ * fixtures that pass `{ word }` keep working; the index always fills the rest.
+ */
 export interface TracedWord {
   word: string
+  languages?: LanguageCode[]
+  primaryLanguage?: LanguageCode
+  lastmod?: string
+  transliterations?: Partial<Record<LanguageCode, string>>
+  summary?: string
 }
 
-function wordFromCacheKey(key: string): string | null {
-  if (key.startsWith(ENTRY_PREFIX)) return key.slice(ENTRY_PREFIX.length)
-  if (key.startsWith(LEGACY_ETYMOLOGY_PREFIX)) return key.slice(LEGACY_ETYMOLOGY_PREFIX.length)
-  if (!key.startsWith(LEGACY_BETA_ETYMOLOGY_PREFIX)) return null
-  const suffix = key.slice(LEGACY_BETA_ETYMOLOGY_PREFIX.length)
-  const separator = suffix.indexOf(':')
-  if (
-    !SUPPORTED_LANGUAGE_CODES.some(
-      (language) => language !== 'en' && language === suffix.slice(0, separator)
-    )
-  )
-    return null
-  return suffix.slice(separator + 1)
+export const TRACED_WORDS_TAG = CORPUS_SNAPSHOT_TAG
+
+async function migrateLegacyWord(word: string): Promise<void> {
+  await getCachedEntry(word, { throwOnReadError: true, throwOnMigrationError: true })
 }
 
-/** Migrate discovered legacy words before their original thirty-day TTL expires. */
-async function migrateLegacyWords(words: Set<string>): Promise<void> {
-  const pending = [...words]
-  let index = 0
-  await Promise.all(
-    Array.from({ length: Math.min(4, pending.length) }, async () => {
-      while (index < pending.length) await getCachedEntry(pending[index++])
-    })
-  )
-}
-
-/** Corpus discovery also durably preserves unvisited legacy entries without research calls. */
-export async function scanTracedWords(): Promise<TracedWord[]> {
-  const redis = getRedis()
-  if (!redis) return []
-  const words = new Map<string, TracedWord>()
-  const durable = new Set<string>()
-  const legacy = new Set<string>()
-
-  const collect = (key: string): boolean => {
-    const word = wordFromCacheKey(key)
-    if (word && isValidWord(word)) {
-      const normalized = canonicalizeWord(word)
-      words.set(normalized, { word: normalized })
-      if (key.startsWith(ENTRY_PREFIX)) durable.add(normalized)
-      else if (!durable.has(normalized)) legacy.add(normalized)
-    }
-    return words.size >= MAX_TRACED_WORDS
-  }
-
-  const scanPrefix = async (pattern: string) => {
-    let cursor = '0'
-    let batches = 0
-    try {
-      do {
-        const [nextCursor, keys] = await redis.scan(cursor, {
-          match: pattern,
-          count: SCAN_BATCH_SIZE,
-        })
-        cursor = String(nextCursor)
-        for (const key of keys) {
-          if (collect(key)) return
-        }
-        batches++
-      } while (cursor !== '0' && batches < MAX_SCAN_BATCHES_PER_PREFIX)
-    } catch (error) {
-      console.error('[TracedWords] Redis scan failed:', safeError(error))
-    }
-  }
-
-  // Scan durable entries first so a full 1,000-word corpus skips legacy prefix scans entirely.
-  await scanPrefix(ENTRY_SCAN_PATTERN)
-  for (const pattern of LEGACY_SCAN_PATTERNS) {
-    if (words.size >= MAX_TRACED_WORDS) break
-    await scanPrefix(pattern)
-  }
-
-  if (legacy.size > 0) {
-    await migrateLegacyWords(legacy)
-  }
-  return Array.from(words.values())
+/**
+ * The complete published corpus from the write-time index (no word cap, most
+ * recently changed first). Redis failures throw, so the cached snapshot below
+ * keeps its last good value instead of caching an empty corpus for a day.
+ */
+export async function loadTracedWords(): Promise<TracedWord[]> {
+  return getPublishedCorpus({ migrateLegacyWord })
 }
 
 /** Daily corpus snapshot; callers must copy the shared cached array before sorting. */
-export const getTracedWords = unstable_cache(scanTracedWords, ['traced-words', ENTRY_PREFIX], {
+export const getTracedWords = unstable_cache(loadTracedWords, ['traced-words', 'corpus:v1'], {
   revalidate: 86400,
+  tags: [TRACED_WORDS_TAG],
 })
+
+/** Published featured words for the homepage (uncached loader for unit tests). */
+export async function loadFeaturedWords(): Promise<FeaturedWord[]> {
+  return getFeaturedPublishedWords(PREFERRED_FEATURED_EXAMPLES)
+}
+
+/** Hourly homepage featured-word snapshot; keeps `/` statically prerendered (ISR). */
+export const getCachedFeaturedWords = unstable_cache(
+  loadFeaturedWords,
+  ['featured-words', 'corpus:v1'],
+  {
+    revalidate: 3600,
+    tags: [TRACED_WORDS_TAG],
+  }
+)
+
+/** Words that carry a published history in `language`. */
+export function tracedWordsInLanguage(words: TracedWord[], language: LanguageCode): TracedWord[] {
+  return words.filter((entry) =>
+    (entry.languages ?? (entry.primaryLanguage ? [entry.primaryLanguage] : [])).includes(language)
+  )
+}
+
+/** The page URL language segment: undefined for the bare canonical (primary) URL. */
+export function wordPageLanguage(
+  entry: TracedWord,
+  language: LanguageCode
+): LanguageCode | undefined {
+  return entry.primaryLanguage === language ? undefined : language
+}
+
+/** URL slug of a language hub, e.g. en -> english, ja -> japanese. */
+export function languageSlugForCode(code: LanguageCode): string {
+  return LANGUAGES[code].englishName.toLowerCase()
+}
+
+/** Inverse of languageSlugForCode; null for unknown slugs. */
+export function languageCodeFromSlug(slug: string): LanguageCode | null {
+  const normalized = slug.trim().toLowerCase()
+  return SUPPORTED_LANGUAGE_CODES.find((code) => languageSlugForCode(code) === normalized) ?? null
+}
+
+/** Hub path for a language, e.g. /words/japanese. */
+export function languageHubPath(code: LanguageCode): string {
+  return `/words/${languageSlugForCode(code)}`
+}

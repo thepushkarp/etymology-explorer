@@ -14,6 +14,21 @@ interface EntryHeaderProps {
   subheader?: ReactNode
   pending?: boolean
   pronunciationWord?: string
+  /** When the saved entry was traced; shown as a quiet dated line. */
+  tracedAt?: string
+}
+
+const TRACED_DATE_FORMAT = new Intl.DateTimeFormat('en-US', {
+  year: 'numeric',
+  month: 'long',
+  day: 'numeric',
+  timeZone: 'UTC',
+})
+
+/** UTC so the server and the hydrating client always print the same day. */
+export function tracedDate(tracedAt: string | undefined): string | undefined {
+  const time = tracedAt ? Date.parse(tracedAt) : NaN
+  return Number.isFinite(time) && time > 0 ? TRACED_DATE_FORMAT.format(time) : undefined
 }
 
 const STRATUM_LABELS: Record<EtymologyStratum, string> = {
@@ -33,7 +48,9 @@ export function EntryHeader({
   subheader,
   pending,
   pronunciationWord,
+  tracedAt,
 }: EntryHeaderProps) {
+  const traced = pending ? undefined : tracedDate(tracedAt)
   const partsOfSpeech = [...new Set(result.partsOfSpeech?.map((part) => part.pos) ?? [])]
   const spokenWord = pronunciationWord ?? result.word
   const supportsIpaSpeech =
@@ -141,6 +158,11 @@ export function EntryHeader({
         </div>
       )}
       {subheader}
+      {traced && (
+        <p className="mt-3 text-xs text-muted">
+          Traced <time dateTime={new Date(Date.parse(tracedAt!)).toISOString()}>{traced}</time>
+        </p>
+      )}
     </header>
   )
 }

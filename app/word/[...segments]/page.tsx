@@ -17,14 +17,31 @@ import {
   filterFreshSpellings,
   getCachedEntry,
 } from '@/lib/cache'
-import { LANGUAGES, isLanguageCode, wordPagePath, type LanguageCode } from '@/lib/languages'
+import { BETA_ROBOTS, isBetaChannel } from '@/lib/channelRobots'
+import {
+  getPublishableLanguages,
+  getPublishedLanguagesBatch,
+  getReverseRelatedWords,
+  isPublishableResult,
+  resolvePrimaryPublishedLanguage,
+} from '@/lib/corpusIndex'
+import {
+  LANGUAGES,
+  detectScripts,
+  isLanguageCode,
+  wordPagePath,
+  type LanguageCode,
+} from '@/lib/languages'
+import { serializeJsonLd } from '@/lib/metadata'
 import { historyEntry } from '@/lib/resultHistories'
-import { entryPagePath, selectionForWordPath } from '@/lib/entrySelection'
+import { entryPagePath, selectionForWordPath, type EntrySelection } from '@/lib/entrySelection'
 import { getLookupGroup } from '@/lib/lookupGroupCache'
 import { isKanaWord, lookupGroupForWord } from '@/lib/lookupGroups'
 import { entryNavigation } from '@/lib/entryNavigation'
-import { SITE_SHORT_NAME } from '@/lib/site'
-import type { EtymologyResult } from '@/lib/types'
+import { SITE_ORIGIN, SITE_SHORT_NAME } from '@/lib/site'
+import { languageHubPath } from '@/lib/tracedWords'
+import { collectLinkCandidates, type PublishedTargets } from '@/lib/wordLinks'
+import type { EtymologyEntry, EtymologyResult, WordEntry } from '@/lib/types'
 import { canonicalizeWord, isValidWord } from '@/lib/validation'
 
 // Shareable word pages are served strictly from Redis. One catch-all route is
@@ -52,8 +69,7 @@ function resolveWord(rawParam: string): string | null {
   }
 }
 
-async function resolveRoute(params: WordPageProps['params']): Promise<ResolvedWordRoute> {
-  const { segments } = await params
+function resolveRouteSegments(segments: string[]): ResolvedWordRoute {
   if (segments.length === 1) {
     const word = resolveWord(segments[0])
     if (!word) notFound()
@@ -65,6 +81,28 @@ async function resolveRoute(params: WordPageProps['params']): Promise<ResolvedWo
   const word = resolveWord(segments[1])
   if (!isLanguageCode(language) || !word) notFound()
   return { language, word }
+}
+
+function toUrlSearchParams(
+  rawSearchParams: Record<string, string | string[] | undefined> | undefined
+): URLSearchParams {
+  const query = new URLSearchParams()
+  if (!rawSearchParams) return query
+  for (const [key, value] of Object.entries(rawSearchParams)) {
+    if (typeof value === 'string') query.set(key, value)
+    else if (value) for (const item of value) query.append(key, item)
+  }
+  return query
+}
+
+function selectionFromRoute(
+  segments: string[],
+  rawSearchParams: Record<string, string | string[] | undefined> | undefined
+): EntrySelection {
+  return selectionForWordPath(
+    toUrlSearchParams(rawSearchParams),
+    decodeURIComponent(segments.at(-1)!)
+  )
 }
 
 // Metadata and page rendering share one in-flight read for every language route.
@@ -107,14 +145,6 @@ const loadCachedEntry = cache(async (word: string) => {
   return { entry, stale: entryIsStale(entry) }
 })
 
-async function resolveEntry(params: WordPageProps['params']) {
-  const route = await resolveRoute(params)
-  const cached = await loadCachedEntry(route.word)
-  const language = route.language ?? cached?.entry.languages[0]
-  const result = language ? cached?.entry.entries[language] : undefined
-  return { ...route, cached, selectedLanguage: language, result }
-}
-
 function truncateAtWordBoundary(text: string): string {
   if (text.length <= DESCRIPTION_MAX_CHARS) return text
   const cut = text.slice(0, DESCRIPTION_MAX_CHARS + 1)
@@ -134,8 +164,7 @@ function asSentence(text: string): string {
   return /[.!?…]$/.test(capitalized) ? capitalized : `${capitalized}.`
 }
 
-function buildDescription(result: EtymologyResult): string {
-  const display = historyEntry(result)
+function buildDescription(display: EtymologyEntry): string {
   return truncateAtWordBoundary(
     [asSentence(display.definition), display.lore]
       .filter(Boolean)
@@ -145,33 +174,223 @@ function buildDescription(result: EtymologyResult): string {
   )
 }
 
+function isNonLatinWord(word: string): boolean {
+  return detectScripts(word).some((script) => script !== 'Latin')
+}
+
+function displayForSelection(
+  word: string,
+  language: LanguageCode,
+  entry: WordEntry,
+  result: EtymologyResult,
+  selection: EntrySelection
+): { display: EtymologyEntry; historyId?: string } {
+  const directHistoryId = selection.historyId
+    ? result.histories.find(
+        (history) =>
+          history.id === selection.historyId ||
+          history.spellingVariants?.some(
+            (variant) => variant.previousHistoryId === selection.historyId
+          )
+      )?.id
+    : undefined
+  const selectedHistoryId =
+    directHistoryId ??
+    entryNavigation({
+      word,
+      language,
+      entry,
+      selection,
+    }).historyId
+  return { display: historyEntry(result, selectedHistoryId), historyId: selectedHistoryId }
+}
+
+function activeTransliteration(
+  display: EtymologyEntry | undefined,
+  result: EtymologyResult | undefined,
+  historyId?: string
+): string | undefined {
+  const fromDisplay = display?.transliteration?.trim()
+  if (fromDisplay) return fromDisplay
+  if (!historyId || historyId === result?.primaryHistoryId) {
+    return result?.transliteration?.trim() || undefined
+  }
+  return undefined
+}
+
+/**
+ * Hybrid canonicals: bare /word/{word} is canonical for the primary language,
+ * /word/{primary}/{word} points its canonical to /word/{word} (no 308 because
+ * primary order can change on retrace), and secondary languages stay self-canonical.
+ */
+function canonicalWordRoute(
+  word: string,
+  routeLanguage: LanguageCode | undefined,
+  entry: WordEntry | undefined
+): { canonicalLanguage: LanguageCode | undefined; canonicalPath: string } {
+  const primaryLanguage = resolvePrimaryPublishedLanguage(entry)
+  const canonicalLanguage =
+    routeLanguage && routeLanguage === primaryLanguage ? undefined : routeLanguage
+  return { canonicalLanguage, canonicalPath: wordPagePath(word, canonicalLanguage) }
+}
+
+function validIsoDate(value: string | undefined): string | undefined {
+  const time = value ? Date.parse(value) : NaN
+  return Number.isFinite(time) && time > 0 ? new Date(time).toISOString() : undefined
+}
+
+function ogVersion(entry: WordEntry): string {
+  const tracedMs = Date.parse(entry.tracedAt)
+  const stamp = Number.isFinite(tracedMs) && tracedMs > 0 ? Math.floor(tracedMs / 1000) : 0
+  return `${entry.revision}-${stamp}`
+}
+
+function titleWord(word: string, transliteration: string | undefined): string {
+  return transliteration && isNonLatinWord(word) ? `${word} (${transliteration})` : word
+}
+
+function buildHeading(wordLabel: string, routeLanguage: LanguageCode | undefined): string {
+  return routeLanguage
+    ? `${LANGUAGES[routeLanguage].englishName} etymology of ${wordLabel}`
+    : `Etymology of ${wordLabel}`
+}
+
+function validHttpUrl(raw: string | undefined): string | undefined {
+  if (!raw) return undefined
+  try {
+    const parsed = new URL(raw)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+      ? parsed.toString()
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function buildWordJsonLd({
+  word,
+  language,
+  canonicalPath,
+  heading,
+  description,
+  display,
+  transliteration,
+  modifiedTime,
+}: {
+  word: string
+  language: LanguageCode
+  canonicalPath: string
+  heading: string
+  description: string
+  display: EtymologyEntry
+  transliteration?: string
+  modifiedTime?: string
+}) {
+  const canonicalUrl = `${SITE_ORIGIN}${canonicalPath}`
+  const termId = `${canonicalUrl}#term`
+  const termName = display.sourceTitle ?? word
+  const alternateName = transliteration || undefined
+  const citations = [
+    ...new Set(
+      display.sources
+        .filter((source) => source.name !== 'synthesized')
+        .map((source) => validHttpUrl(source.url))
+        .filter((url): url is string => Boolean(url))
+    ),
+  ]
+
+  return {
+    '@context': 'https://schema.org',
+    '@graph': [
+      {
+        '@type': 'DefinedTerm',
+        '@id': termId,
+        name: termName,
+        ...(alternateName ? { alternateName } : {}),
+        inLanguage: language,
+        description,
+        url: canonicalUrl,
+        inDefinedTermSet: `${SITE_ORIGIN}/words`,
+      },
+      {
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'Home', item: `${SITE_ORIGIN}/` },
+          { '@type': 'ListItem', position: 2, name: 'Words', item: `${SITE_ORIGIN}/words` },
+          {
+            '@type': 'ListItem',
+            position: 3,
+            name: LANGUAGES[language].englishName,
+            item: `${SITE_ORIGIN}${languageHubPath(language)}`,
+          },
+          { '@type': 'ListItem', position: 4, name: termName, item: canonicalUrl },
+        ],
+      },
+      {
+        '@type': 'WebPage',
+        '@id': canonicalUrl,
+        url: canonicalUrl,
+        name: heading,
+        inLanguage: 'en',
+        ...(modifiedTime ? { dateModified: modifiedTime } : {}),
+        mainEntity: { '@id': termId },
+        ...(citations.length ? { citation: citations } : {}),
+      },
+    ],
+  }
+}
+
 export async function generateMetadata({
   params,
-}: Pick<WordPageProps, 'params'>): Promise<Metadata> {
-  const { language, word, cached, result } = await resolveEntry(params)
-  const canonicalPath = wordPagePath(word, language)
+  searchParams,
+}: {
+  params: WordPageProps['params']
+  searchParams?: WordPageProps['searchParams']
+}): Promise<Metadata> {
+  const [resolvedParams, rawSearchParams] = await Promise.all([
+    params,
+    searchParams ?? Promise.resolve(undefined),
+  ])
+  const { language, word } = resolveRouteSegments(resolvedParams.segments)
+  const selection = selectionFromRoute(resolvedParams.segments, rawSearchParams)
+  const cached = await loadCachedEntry(word)
+  const readFailed = !cached && (await entryReadFailed(word))
+  const selectedLanguage = language ?? resolvePrimaryPublishedLanguage(cached?.entry)
+  const result = selectedLanguage ? cached?.entry.entries[selectedLanguage] : undefined
+  const selected =
+    cached && result && selectedLanguage
+      ? displayForSelection(word, selectedLanguage, cached.entry, result, selection)
+      : undefined
+  const display = selected?.display
+  const transliteration = activeTransliteration(display, result, selected?.historyId)
+  const { canonicalLanguage, canonicalPath } = canonicalWordRoute(word, language, cached?.entry)
   const languageNames = cached?.entry.languages.map((code) => LANGUAGES[code].englishName)
-  const heading = language
-    ? `${LANGUAGES[language].englishName} etymology of ${word}`
-    : `Etymology of ${word}`
+  const heading = buildHeading(titleWord(word, transliteration), language)
   const title = `${heading}${!language && languageNames?.length ? ` — ${languageNames.join(', ')}` : ''} — ${SITE_SHORT_NAME}`
+  const beta = isBetaChannel()
 
-  if (!result) {
+  if (!cached || !result || !display) {
+    // A transient Redis outage must never tell search engines to drop a known word.
+    const robots = beta ? BETA_ROBOTS : readFailed ? undefined : { index: false, follow: true }
     return {
       title: { absolute: title },
       description: `The ${language ? `${LANGUAGES[language].englishName} ` : ''}etymology of “${word}” has not been traced yet. Run a live trace on ${SITE_SHORT_NAME} to follow it back to its roots.`,
-      robots: { index: false, follow: true },
+      ...(robots ? { robots } : {}),
       alternates: { canonical: canonicalPath },
     }
   }
 
-  const description = buildDescription(result)
-  const languageQuery = language ? `&language=${language}` : ''
-  const ogImage = `/og?word=${encodeURIComponent(word)}${languageQuery}`
+  const publishable = isPublishableResult(result, cached.entry)
+  const robots = beta ? BETA_ROBOTS : publishable ? undefined : { index: false, follow: true }
+  const description = buildDescription(display)
+  const languageQuery = canonicalLanguage ? `&language=${canonicalLanguage}` : ''
+  const ogImage = `/og?word=${encodeURIComponent(word)}${languageQuery}&v=${encodeURIComponent(ogVersion(cached.entry))}`
+  const modifiedTime = validIsoDate(cached.entry.tracedAt) ?? validIsoDate(cached.entry.freshnessAt)
 
   return {
     title: { absolute: title },
     description,
+    ...(robots ? { robots } : {}),
     alternates: { canonical: canonicalPath },
     openGraph: {
       title,
@@ -179,6 +398,7 @@ export async function generateMetadata({
       url: canonicalPath,
       siteName: SITE_SHORT_NAME,
       type: 'article',
+      ...(modifiedTime ? { modifiedTime } : {}),
       images: [{ url: ogImage, width: 1200, height: 630, alt: heading }],
     },
     twitter: { card: 'summary_large_image', title, description, images: [ogImage] },
@@ -219,14 +439,8 @@ function dropCdnCopyAfterResponse(word: string) {
 
 export default async function WordPage({ params, searchParams }: WordPageProps) {
   const [resolvedParams, rawSearchParams] = await Promise.all([params, searchParams])
-  const route = await resolveRoute(Promise.resolve(resolvedParams))
-  const query = new URLSearchParams()
-  for (const [key, value] of Object.entries(rawSearchParams)) {
-    if (typeof value === 'string') query.set(key, value)
-    else if (value) for (const item of value) query.append(key, item)
-  }
-  const selection = selectionForWordPath(query, decodeURIComponent(resolvedParams.segments.at(-1)!))
-  const { language, word } = route
+  const { language, word } = resolveRouteSegments(resolvedParams.segments)
+  const selection = selectionFromRoute(resolvedParams.segments, rawSearchParams)
   await tagWordPage(word, selection.lookup)
   const [cached, externalGroup] = await Promise.all([
     loadCachedEntry(word),
@@ -235,7 +449,7 @@ export default async function WordPage({ params, searchParams }: WordPageProps) 
       : Promise.resolve(undefined),
   ])
   if (!cached && (await entryReadFailed(word))) dropCdnCopyAfterResponse(word)
-  const selectedLanguage = language ?? cached?.entry.languages[0]
+  const selectedLanguage = language ?? resolvePrimaryPublishedLanguage(cached?.entry)
   const result = selectedLanguage ? cached?.entry.entries[selectedLanguage] : undefined
   const rawLookupGroup =
     selection.lookup && selection.lookup !== word
@@ -280,6 +494,38 @@ export default async function WordPage({ params, searchParams }: WordPageProps) 
     )
   }
 
+  const candidates = collectLinkCandidates(result)
+  const [publishedMap, reverseRelated] = await Promise.all([
+    getPublishedLanguagesBatch(candidates),
+    getReverseRelatedWords(word, selectedLanguage),
+  ])
+  const publishedTargets: PublishedTargets = Object.fromEntries(publishedMap)
+  const ownPublishable = getPublishableLanguages(cached.entry)
+  if (ownPublishable.length) publishedTargets[canonicalizeWord(cached.entry.word)] = ownPublishable
+
+  const publishable = isPublishableResult(result, cached.entry)
+  const { display, historyId } = displayForSelection(
+    word,
+    selectedLanguage,
+    cached.entry,
+    result,
+    selection
+  )
+  const transliteration = activeTransliteration(display, result, historyId)
+  const { canonicalPath } = canonicalWordRoute(word, language, cached.entry)
+  const jsonLd = publishable
+    ? buildWordJsonLd({
+        word,
+        language: selectedLanguage,
+        canonicalPath,
+        heading: buildHeading(titleWord(word, transliteration), language),
+        description: buildDescription(display),
+        display,
+        transliteration,
+        modifiedTime: validIsoDate(cached.entry.tracedAt) ?? validIsoDate(cached.entry.freshnessAt),
+      })
+    : undefined
+
   return (
     <>
       <SiteHeader showSearch />
@@ -287,12 +533,22 @@ export default async function WordPage({ params, searchParams }: WordPageProps) 
         <EntryView
           entry={cached.entry}
           language={selectedLanguage}
+          primaryLanguage={resolvePrimaryPublishedLanguage(cached.entry)}
           stale={cached.stale}
           selection={selection}
           lookupGroup={lookupGroup}
+          publishedTargets={publishedTargets}
+          reverseRelated={reverseRelated}
+          languageSummaries={!language && cached.entry.languages.length > 1}
         />
       </main>
       <SiteFooter />
+      {jsonLd && (
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: serializeJsonLd(jsonLd) }}
+        />
+      )}
     </>
   )
 }

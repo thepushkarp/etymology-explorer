@@ -1,26 +1,42 @@
 # EtymEx
 
-> EtymEx traces where words come from. Each word page follows a word back through the languages it passed through (for example Latin → Old French → Middle English), with a lineage tree, a short narrative of how its meaning shifted, and the sources behind each step.
+> EtymEx traces word origins across nine languages using grounded lexicographical evidence. Each published entry shows a structured ancestry tree, a concise English narrative of how the word's form and meaning evolved, confidence scores matched to source chains, and links to every dictionary consulted.
 
-## Word pages
+## Supported languages
 
-Every traced word has a page at `https://etymex.com/word/{word}`. Italian, Spanish, French and Portuguese words live at `https://etymex.com/word/{language}/{word}`, where `{language}` is `it`, `es`, `fr` or `pt`. Every entry is written in English; its usage examples are in the word's own language with English translations.
+EtymEx supports nine languages:
 
-- [nice](https://etymex.com/word/nice): from Latin nescius, "not knowing"; once meant foolish
-- [villain](https://etymex.com/word/villain): from Late Latin villanus, a farm worker
-- [muscle](https://etymex.com/word/muscle): from Latin musculus, "little mouse"
-- [window](https://etymex.com/word/window): from Old Norse vindauga, "wind-eye"
+- English (`en`)
+- Italian (`it`)
+- Spanish (`es`)
+- French (`fr`)
+- Portuguese (`pt`)
+- Hindi (`hi`)
+- Urdu (`ur`)
+- Sanskrit (`sa`)
+- Japanese (`ja`)
 
-Every traced word is listed A to Z on the [index](https://etymex.com/words) and in the [sitemap](https://etymex.com/sitemap.xml).
+Every entry is written in English; usage examples appear in the word's own language with English translations (none for English words).
 
-## How entries are built
+## Word pages and discovery hubs
 
-Each entry is synthesized from Etymonline, Wiktionary and dictionary sources. Every step in a lineage is marked with how well the sources support it, and reconstructed forms (such as Proto-Indo-European roots) are labelled as reconstructed rather than attested.
+- Merged spelling URL: `https://etymex.com/word/{word}` — holds all traced language histories for a given spelling in separate tabs.
+- Language-qualified URL: `https://etymex.com/word/{language}/{word}` — selects a specific language (`en`, `it`, `es`, `fr`, `pt`, `hi`, `ur`, `sa`, `ja`).
+- [Word index](https://etymex.com/words): lists all published traced entries.
+- Language hubs: `https://etymex.com/words/{language}` — browse published entries for a single language (for example `https://etymex.com/words/english`, `https://etymex.com/words/french`, `https://etymex.com/words/japanese`).
+- [XML sitemap](https://etymex.com/sitemap.xml): canonical list of published entries and guides.
 
-## Guides
+## Cached entries vs. untraced words
 
-- [What is etymology?](https://etymex.com/learn/what-is-etymology): an introduction to word origins
-- [FAQ](https://etymex.com/faq): common questions about etymology and how to use EtymEx
+Only words that have already been traced and cached are published as indexable etymology pages. Published entries are listed on `/words`, `/words/{language}`, and `/sitemap.xml`, and are served directly from cache.
+
+Untraced `/word/{word}` URLs render a `noindex` placeholder page requiring an interactive browser trace; automated fetches and crawlers never trigger live research or synthesis.
+
+## Methodology and guides
+
+- [Methodology](https://etymex.com/about/methodology): how EtymEx retrieves multi-source dictionary evidence, enforces source-admission licensing, scores lineage confidence, and keeps homographs and independent histories separate
+- [What is etymology?](https://etymex.com/learn/what-is-etymology): an introduction to word origins, semantic change, and Proto-Indo-European
+- [FAQ](https://etymex.com/faq): common questions about etymology, how EtymEx works, and full source attributions
 
 ## About
 

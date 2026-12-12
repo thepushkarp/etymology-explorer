@@ -19,6 +19,8 @@ interface WordLinkProps {
   lang?: LanguageCode
   className?: string
   title?: string
+  /** e.g. "nofollow" for untraced destinations; clicking still marks trace intent. */
+  rel?: string
   'aria-current'?: 'page'
   children?: ReactNode
 }
@@ -39,6 +41,7 @@ export function WordLink({
   lang = language,
   className = 'link',
   title,
+  rel,
   children,
   'aria-current': ariaCurrent,
 }: WordLinkProps) {
@@ -65,6 +68,7 @@ export function WordLink({
       }}
       className={className}
       title={title}
+      rel={rel}
       aria-current={ariaCurrent}
       lang={lang}
       dir="auto"

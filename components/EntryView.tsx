@@ -26,6 +26,11 @@ import { LANGUAGES, type LanguageCode } from '@/lib/languages'
 import { historyEntry } from '@/lib/resultHistories'
 import { spellingPronunciation } from '@/lib/scriptTargets'
 import { toPartialResult } from '@/lib/streamReducer'
+import { recentSearchPreview } from '@/lib/recentSearchPreview'
+import { canonicalizeWord } from '@/lib/validation'
+import { gateWordLink, type PublishedTargets } from '@/lib/wordLinks'
+import { PublishedTargetsProvider, usePublishedTargets } from '@/components/PublishedTargets'
+import { Section } from '@/components/etymology-card/Section'
 import type {
   EntrySpelling,
   EtymologyResult,
@@ -34,23 +39,47 @@ import type {
   WordEntry,
 } from '@/lib/types'
 
+export interface ReverseRelatedWord {
+  word: string
+  language: LanguageCode
+}
+
 interface EntryViewProps {
   entry: WordEntry
   language?: LanguageCode
+  /** Resolved primary published language for bare /word/{word} canonical routing. */
+  primaryLanguage?: LanguageCode
   stale?: boolean
   lookupGroup?: LookupGroup
   selection?: EntrySelection
   traceAlternatives?: boolean
+  /** One server-side published-corpus lookup for the entry's link targets. */
+  publishedTargets?: PublishedTargets
+  /** Saved entries whose attested ancestry passes through this word in `language`. */
+  reverseRelated?: ReverseRelatedWord[]
+  /** Bare /word/{word} pages summarize the entry's other languages. */
+  languageSummaries?: boolean
 }
 
-export function EntryView({
+export function EntryView({ publishedTargets, ...props }: EntryViewProps) {
+  return (
+    <PublishedTargetsProvider targets={publishedTargets}>
+      <EntryViewContent {...props} />
+    </PublishedTargetsProvider>
+  )
+}
+
+function EntryViewContent({
   entry,
   language,
+  primaryLanguage,
   stale = false,
   selection: initialSelection,
   lookupGroup,
   traceAlternatives = false,
-}: EntryViewProps) {
+  reverseRelated,
+  languageSummaries = false,
+}: Omit<EntryViewProps, 'publishedTargets'>) {
   const { progress, search } = useStreamingEtymology(undefined, entry.word, lookupGroup, language)
   const [backgroundWord, setBackgroundWord] = useState<string>()
   const [retryLanguage, setRetryLanguage] = useState<LanguageCode>()
@@ -65,7 +94,8 @@ export function EntryView({
       ? completed
       : entry)
   const selection = useEntrySelection(displayed.word, language, initialSelection)
-  const selected = selection.language ?? language ?? displayed.languages[0]
+  const defaultLanguage = primaryLanguage ?? displayed.languages[0]
+  const selected = selection.language ?? language ?? defaultLanguage
   const result = selected ? displayed.entries[selected] : undefined
   const [explicitSearch, setExplicitSearch] = useState<{ word: string; lookup: string }>()
   // Retained same-page state must not reauthorize a consumed search on Back.
@@ -268,6 +298,17 @@ export function EntryView({
       grouped={navigation.grouped}
       navigation={navigationRow}
       spellings={spellings}
+      tracedAt={displayed.tracedAt}
+      corpusSections={
+        <>
+          {selected === (language ?? defaultLanguage) && reverseRelated?.length ? (
+            <ReverseRelatedSection words={reverseRelated} />
+          ) : null}
+          {languageSummaries && selected === defaultLanguage && (
+            <LanguageSummaries entry={displayed} current={selected} />
+          )}
+        </>
+      }
       subheader={
         <>
           {notices}
@@ -308,6 +349,80 @@ function OpenDefaultEntry({ href, children }: { href: string; children: ReactNod
     router.replace(href, { scroll: false })
   }, [router, href])
   return children
+}
+
+/** The first sentence of a saved teaser, so each sibling language reads as one line. */
+function firstSentence(text: string): string {
+  const match = text.match(/^.+?[.!?](?=\s|$)/u)
+  return (match?.[0] ?? text).trim()
+}
+
+function LanguageSummaries({ entry, current }: { entry: WordEntry; current: LanguageCode }) {
+  const targets = usePublishedTargets()
+  const siblings = entry.languages.flatMap((code) => {
+    if (code === current || !entry.entries[code]) return []
+    const teaser = recentSearchPreview({ ...entry, languages: [code] })?.teaser
+    const link = gateWordLink(targets, entry.word, code, { qualify: true })
+    return link ? [{ code, teaser: teaser ? firstSentence(teaser) : undefined, link }] : []
+  })
+  if (!siblings.length) return null
+
+  return (
+    <Section id="entry-languages" title="Also in other languages">
+      <ul className="space-y-4">
+        {siblings.map(({ code, teaser, link }) => (
+          <li key={code} className="flex flex-col gap-1 sm:flex-row sm:gap-6">
+            <span className="w-32 shrink-0 text-sm text-muted">{LANGUAGES[code].englishName}</span>
+            <span className="max-w-prose font-serif leading-relaxed text-ink">
+              <WordLink
+                word={entry.word}
+                language={code}
+                lang={code}
+                rel={link.rel}
+                className="link text-ink"
+              >
+                <bdi lang={code} dir={LANGUAGES[code].direction}>
+                  {entry.word}
+                </bdi>
+              </WordLink>
+              {teaser && (
+                <span lang="en" dir="ltr" className="text-muted">
+                  {' '}
+                  — {teaser}
+                </span>
+              )}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </Section>
+  )
+}
+
+function ReverseRelatedSection({ words }: { words: ReverseRelatedWord[] }) {
+  const targets = usePublishedTargets()
+  return (
+    <Section id="entry-descendants" title="Words tracing back to this form">
+      <ul className="flex flex-wrap gap-x-6 gap-y-2 font-serif text-ink">
+        {words.map(({ word, language }) => {
+          const key = canonicalizeWord(word)
+          const rawPublished = targets && Object.hasOwn(targets, key) ? targets[key] : undefined
+          const published = Array.isArray(rawPublished) ? rawPublished : undefined
+          const linkLanguage = published?.[0] === language ? undefined : language
+          return (
+            <li key={`${language}:${word}`}>
+              <WordLink word={word} language={linkLanguage} lang={language}>
+                <bdi lang={language} dir={LANGUAGES[language].direction}>
+                  {word}
+                </bdi>
+              </WordLink>{' '}
+              <span className="text-sm text-muted">{LANGUAGES[language].englishName}</span>
+            </li>
+          )
+        })}
+      </ul>
+    </Section>
+  )
 }
 
 function FailedLanguage({
@@ -367,6 +482,8 @@ function FinishedLanguage({
   spellings,
   historyId,
   grouped,
+  tracedAt,
+  corpusSections,
 }: {
   result: EtymologyResult
   navigation: ReactNode
@@ -376,6 +493,8 @@ function FinishedLanguage({
   spellings: EntrySpelling[]
   historyId: string
   grouped: boolean
+  tracedAt?: string
+  corpusSections?: ReactNode
 }) {
   const ngram = useNgram(result.word, result.language)
   const display = useMemo(
@@ -397,6 +516,8 @@ function FinishedLanguage({
       }
       usageUnavailable={ngram.status === 'unavailable'}
       actions={actions}
+      tracedAt={tracedAt}
+      corpusSections={corpusSections}
       subheader={
         <>
           {subheader}
