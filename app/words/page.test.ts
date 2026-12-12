@@ -158,6 +158,21 @@ describe('merged corpus discovery pages', () => {
     expect(english.alternates?.canonical).toBe('/words/english')
     expect(english.openGraph).toMatchObject({ siteName: 'EtymEx', url: '/words/english' })
     expect((await generateMetadata(hub('sanskrit'))).robots).toEqual({ index: false, follow: true })
+    const previousChannel = process.env.NEXT_PUBLIC_APP_CHANNEL
+    process.env.NEXT_PUBLIC_APP_CHANNEL = 'beta'
+    try {
+      expect((await generateMetadata(hub('sanskrit'))).robots).toEqual({
+        index: false,
+        follow: false,
+      })
+      expect((await generateMetadata(hub('english'))).robots).toEqual({
+        index: false,
+        follow: false,
+      })
+    } finally {
+      if (previousChannel === undefined) delete process.env.NEXT_PUBLIC_APP_CHANNEL
+      else process.env.NEXT_PUBLIC_APP_CHANNEL = previousChannel
+    }
     await expect(LanguageHubPage(hub('german'))).rejects.toThrow()
     await expect(generateMetadata(hub('en'))).rejects.toThrow()
   })

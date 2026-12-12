@@ -1,5 +1,11 @@
 import { unstable_cache } from 'next/cache'
-import { CORPUS_SNAPSHOT_TAG, getPublishedCorpus } from '@/lib/corpusIndex'
+import {
+  CORPUS_SNAPSHOT_TAG,
+  getFeaturedPublishedWords,
+  getPublishedCorpus,
+  type FeaturedWord,
+} from '@/lib/corpusIndex'
+import { PREFERRED_FEATURED_EXAMPLES } from '@/lib/landingExamples'
 import { LANGUAGES, SUPPORTED_LANGUAGE_CODES, type LanguageCode } from '@/lib/languages'
 
 /**
@@ -31,6 +37,21 @@ export const getTracedWords = unstable_cache(loadTracedWords, ['traced-words', '
   revalidate: 86400,
   tags: [TRACED_WORDS_TAG],
 })
+
+/** Published featured words for the homepage (uncached loader for unit tests). */
+export async function loadFeaturedWords(): Promise<FeaturedWord[]> {
+  return getFeaturedPublishedWords(PREFERRED_FEATURED_EXAMPLES)
+}
+
+/** Hourly homepage featured-word snapshot; keeps `/` statically prerendered (ISR). */
+export const getCachedFeaturedWords = unstable_cache(
+  loadFeaturedWords,
+  ['featured-words', 'corpus:v1'],
+  {
+    revalidate: 3600,
+    tags: [TRACED_WORDS_TAG],
+  }
+)
 
 /** Words that carry a published history in `language`. */
 export function tracedWordsInLanguage(words: TracedWord[], language: LanguageCode): TracedWord[] {

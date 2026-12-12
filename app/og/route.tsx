@@ -5,6 +5,7 @@ import { SITE_HOST, SITE_SHORT_NAME } from '@/lib/site'
 import { canonicalizeWord, isValidWord } from '@/lib/validation'
 import { LANGUAGES, parseLanguageCode, type LanguageCode } from '@/lib/languages'
 import { getCachedEntry } from '@/lib/cache'
+import { resolvePrimaryPublishedLanguage } from '@/lib/corpusIndex'
 import { historyEntry } from '@/lib/resultHistories'
 import type { EtymologyResult } from '@/lib/types'
 
@@ -445,7 +446,7 @@ export async function GET(request: Request) {
   }
 
   const language = parsedLanguage ?? undefined
-  const selected = language ?? cached?.entry.languages[0]
+  const selected = language ?? resolvePrimaryPublishedLanguage(cached?.entry)
   const result = selected ? cached?.entry.entries[selected] : undefined
 
   // Only render branded word cards for durable cached entries so arbitrary

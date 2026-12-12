@@ -237,14 +237,57 @@ describe('durable entries', () => {
     expect(revalidateTagMock).toHaveBeenLastCalledWith('etymology-word:nice', { expire: 0 })
   })
 
-  test('explicit withdrawal deletes the entry, leaves the index, and revalidates', async () => {
+  test('explicit withdrawal deletes durable and legacy keys, leaves the index, and always revalidates', async () => {
     currentRedis = fakeRedis()
     await withdrawPublishedEntry(' NiCe ')
-    expect(currentRedis.del).toHaveBeenCalledWith('entry:v1:nice')
+    expect(currentRedis.del).toHaveBeenCalledWith(
+      'entry:v1:nice',
+      'etymology:v2.7:nice',
+      'etymology:beta:v9:it:nice',
+      'etymology:beta:v9:es:nice',
+      'etymology:beta:v9:fr:nice',
+      'etymology:beta:v9:pt:nice',
+      'etymology:beta:v9:hi:nice',
+      'etymology:beta:v9:ur:nice',
+      'etymology:beta:v9:sa:nice',
+      'etymology:beta:v9:ja:nice'
+    )
     expect(currentRedis.zrem).toHaveBeenCalledWith(CORPUS_WORDS_KEY, 'nice')
     expect(currentRedis.hdel).toHaveBeenCalledWith(CORPUS_META_KEY, 'nice')
     expect(revalidateTagMock).toHaveBeenCalledWith('etymology-word:nice', { expire: 0 })
     expect(revalidateTagMock).toHaveBeenCalledWith('traced-words', { expire: 0 })
+
+    // A withdrawn word with pre-existing legacy keys must not resurrect on getCachedEntry().
+    const store = new Map<string, unknown>([
+      ['entry:v1:nice', entry()],
+      ['etymology:v2.7:nice', RESULT],
+      ['etymology:beta:v9:fr:nice', etymologyResult({ word: 'nice', language: 'fr' })],
+    ])
+    currentRedis = fakeRedis({
+      get: mock(async (key: string) => store.get(key) ?? null),
+      del: mock(async (...keys: string[]) => {
+        let count = 0
+        for (const key of keys) if (store.delete(key)) count++
+        return count
+      }),
+    })
+    await withdrawPublishedEntry('nice')
+    expect(await getCachedEntry('nice')).toBeNull()
+    expect(store.size).toBe(0)
+
+    // If index removal throws after durable+legacy deletion succeeded, revalidation still runs.
+    revalidateTagMock.mockClear()
+    currentRedis = fakeRedis({
+      zrem: mock(async () => {
+        throw new Error('index down')
+      }),
+    })
+    await expect(withdrawPublishedEntry('nice')).rejects.toThrow(
+      'Could not withdraw entry "nice": index down'
+    )
+    expect(revalidateTagMock).toHaveBeenCalledWith('etymology-word:nice', { expire: 0 })
+    expect(revalidateTagMock).toHaveBeenCalledWith('traced-words', { expire: 0 })
+
     revalidateTagMock.mockClear()
     currentRedis = fakeRedis({
       del: mock(async () => {

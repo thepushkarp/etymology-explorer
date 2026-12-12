@@ -97,6 +97,29 @@ describe('Landing initial HTML', () => {
     expect(html).toContain('href="/words"')
     expect(html).toContain('Browse the word index')
   })
+
+  test('qualifies secondary-language featured links in Auto mode while keeping primary links bare', () => {
+    const html = renderToStaticMarkup(
+      <Landing
+        initialFeatured={[
+          {
+            word: 'serendipity',
+            language: 'en',
+            primaryLanguage: 'en',
+            summary: 'coined by Horace Walpole in 1754',
+          },
+          {
+            word: 'chat',
+            language: 'fr',
+            primaryLanguage: 'en',
+            summary: 'French for cat, from Late Latin cattus',
+          },
+        ]}
+      />
+    )
+    const hrefs = wordHrefs(html)
+    expect(hrefs.slice(0, 2)).toEqual(['/word/serendipity', '/word/fr/chat'])
+  })
 })
 
 describe('PREFERRED_FEATURED_EXAMPLES', () => {

@@ -5,9 +5,11 @@ let currentRedis: unknown = null
 mock.module('@/lib/redis', () => ({ getRedis: () => currentRedis }))
 
 const {
+  getCachedFeaturedWords,
   languageCodeFromSlug,
   languageHubPath,
   languageSlugForCode,
+  loadFeaturedWords,
   loadTracedWords,
   tracedWordsInLanguage,
   wordPageLanguage,
@@ -22,6 +24,8 @@ describe('traced word snapshot', () => {
     await expect(loadTracedWords()).rejects.toThrow('redis down')
     currentRedis = null
     expect(await loadTracedWords()).toEqual([])
+    expect(await loadFeaturedWords()).toEqual([])
+    expect(typeof getCachedFeaturedWords).toBe('function')
   })
 
   test('filters by published language and keeps bare URLs for the primary language', () => {

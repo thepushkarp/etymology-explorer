@@ -1,24 +1,23 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test'
 import * as navigation from 'next/navigation'
 import { renderToStaticMarkup } from 'react-dom/server'
-import * as corpusIndex from '@/lib/corpusIndex'
 import type { FeaturedWord } from '@/lib/corpusIndex'
+import * as tracedWords from '@/lib/tracedWords'
 import { homeStructuredData } from '@/components/JsonLd'
-import { PREFERRED_FEATURED_EXAMPLES } from '@/lib/landingExamples'
 
-type Featured = typeof corpusIndex.getFeaturedPublishedWords
+type Featured = typeof tracedWords.getCachedFeaturedWords
 let featuredOverride: Featured | null = null
-const featuredCalls: unknown[][] = []
-const realGetFeatured = corpusIndex.getFeaturedPublishedWords
+let featuredCallCount = 0
+const realGetCachedFeatured = tracedWords.getCachedFeaturedWords
 
-// Delegates to the real index unless a test overrides it, so other suites
+// Delegates to the real module unless a test overrides it, so other suites
 // sharing this process keep the genuine module.
-mock.module('@/lib/corpusIndex', () => ({
-  ...corpusIndex,
-  getFeaturedPublishedWords: (...args: Parameters<Featured>) => {
-    if (!featuredOverride) return realGetFeatured(...args)
-    featuredCalls.push(args)
-    return featuredOverride(...args)
+mock.module('@/lib/tracedWords', () => ({
+  ...tracedWords,
+  getCachedFeaturedWords: () => {
+    if (!featuredOverride) return realGetCachedFeatured()
+    featuredCallCount++
+    return featuredOverride()
   },
 }))
 const router = { push() {}, replace() {}, prefetch() {}, back() {}, forward() {}, refresh() {} }
@@ -28,7 +27,7 @@ const page = await import('./page')
 
 afterEach(() => {
   featuredOverride = null
-  featuredCalls.length = 0
+  featuredCallCount = 0
 })
 
 async function renderHome(): Promise<string> {
@@ -53,7 +52,7 @@ describe('homepage', () => {
     ]
     featuredOverride = async () => featured
     const html = await renderHome()
-    expect(featuredCalls).toEqual([[PREFERRED_FEATURED_EXAMPLES]])
+    expect(featuredCallCount).toBe(1)
     expect(html).toContain('href="/word/serendipity"')
     expect(html).toContain('coined by Horace Walpole in 1754')
   })

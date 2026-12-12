@@ -139,6 +139,93 @@ function createCorpusRedis() {
       return removed
     }),
     smembers: track('smembers', async (key: string) => [...(sets.get(key) ?? [])]),
+    pipeline: track('pipeline', () => {
+      const ops: Array<() => Promise<unknown>> = []
+      const builder = {
+        srem: (key: string, ...members: string[]) => {
+          ops.push(async () => {
+            const set = sets.get(key)
+            let removed = 0
+            for (const member of members) if (set?.delete(member)) removed++
+            if (set && !set.size) sets.delete(key)
+            return removed
+          })
+          return builder
+        },
+        sadd: (key: string, ...members: string[]) => {
+          ops.push(async () => {
+            const set = sets.get(key) ?? new Set<string>()
+            const before = set.size
+            for (const member of members) set.add(member)
+            sets.set(key, set)
+            return set.size - before
+          })
+          return builder
+        },
+        zadd: (key: string, { score, member }: { score: number; member: string }) => {
+          ops.push(async () => {
+            const zset = zsets.get(key) ?? new Map<string, number>()
+            const added = zset.has(member) ? 0 : 1
+            zset.set(member, score)
+            zsets.set(key, zset)
+            return added
+          })
+          return builder
+        },
+        zrem: (key: string, ...members: string[]) => {
+          ops.push(async () => {
+            const zset = zsets.get(key)
+            let removed = 0
+            for (const member of members) if (zset?.delete(member)) removed++
+            if (zset && !zset.size) zsets.delete(key)
+            return removed
+          })
+          return builder
+        },
+        hset: (key: string, values: Record<string, unknown>) => {
+          ops.push(async () => {
+            const hash = hashes.get(key) ?? new Map<string, string>()
+            for (const [field, value] of Object.entries(values)) hash.set(field, encode(value))
+            hashes.set(key, hash)
+            return Object.keys(values).length
+          })
+          return builder
+        },
+        hdel: (key: string, ...fields: string[]) => {
+          ops.push(async () => {
+            const hash = hashes.get(key)
+            let removed = 0
+            for (const field of fields) if (hash?.delete(field)) removed++
+            return removed
+          })
+          return builder
+        },
+        set: (key: string, value: unknown, opts?: { nx?: boolean }) => {
+          ops.push(async () => {
+            if (opts?.nx && strings.has(key)) return null
+            strings.set(key, encode(value))
+            return 'OK'
+          })
+          return builder
+        },
+        del: (...keys: string[]) => {
+          ops.push(async () => {
+            let removed = 0
+            for (const key of keys) {
+              for (const store of [strings, zsets, hashes, sets]) if (store.delete(key)) removed++
+            }
+            return removed
+          })
+          return builder
+        },
+        exec: async () => {
+          const results: unknown[] = []
+          for (const op of ops) results.push(await op())
+          return results
+        },
+      }
+      return builder
+    }),
   }
 }
 
@@ -147,9 +234,12 @@ let currentRedis: CorpusRedis | Record<string, unknown> | null = null
 mock.module('@/lib/redis', () => ({ getRedis: () => currentRedis }))
 
 const {
+  CORPUS_BACKFILL_LOCK_KEY,
+  CORPUS_BACKFILL_MARKER_KEY,
   CORPUS_META_KEY,
   CORPUS_WORDS_KEY,
   MAX_REVERSE_KEYS_PER_ENTRY,
+  backfillPublishedCorpus,
   getFeaturedPublishedWords,
   getPublishableLanguages,
   getPublishedCorpus,
@@ -159,6 +249,7 @@ const {
   isPublishableResult,
   recordPublishedEntry,
   removePublishedEntry,
+  resolvePrimaryPublishedLanguage,
   reverseKey,
 } = await import('./corpusIndex')
 
@@ -245,21 +336,42 @@ describe('publication eligibility', () => {
     const value = result('nice')
     expect(isPublishableResult(value, { researchIncomplete: true })).toBe(false)
     expect(isPublishableResult(value, { incomplete: true })).toBe(false)
-    // A failed sibling language does not make the successful history provisional.
+    // A failed sibling or refresh attempt does not depublish a valid retained history.
     expect(isPublishableResult(value, { incomplete: true, researchIncomplete: false })).toBe(true)
+    expect(
+      isPublishableResult(value, {
+        incomplete: true,
+        researchIncomplete: false,
+        failedLanguages: {
+          en: {
+            kind: 'transient',
+            message: 'temporary outage',
+            retryAt: '2026-12-01T00:05:00.000Z',
+          },
+        },
+      })
+    ).toBe(true)
   })
 
-  test('keeps entry language order and drops mismatched or unpublishable languages', () => {
+  test('keeps entry language order, drops unpublishable languages, and resolves primary published language', () => {
     const value = entry('chat', [
       result('chat'),
       result('chat', 'fr'),
       result('chat', 'it', { sources: [] }),
     ])
     expect(getPublishableLanguages(value)).toEqual(['en', 'fr'])
+    expect(resolvePrimaryPublishedLanguage(value)).toBe('en')
+    const unpublishableEn = entry('chat', [
+      result('chat', 'en', { sources: [] }),
+      result('chat', 'fr'),
+    ])
+    expect(getPublishableLanguages(unpublishableEn)).toEqual(['fr'])
+    expect(resolvePrimaryPublishedLanguage(unpublishableEn)).toBe('fr')
     expect(
       getPublishableLanguages({ ...value, entries: { ...value.entries, en: result('other') } })
     ).toEqual(['fr'])
     expect(getPublishableLanguages({ ...value, researchIncomplete: true })).toEqual([])
+    expect(resolvePrimaryPublishedLanguage({ ...value, researchIncomplete: true })).toBe('en')
   })
 })
 
@@ -279,11 +391,22 @@ describe('write-time index', () => {
       [
         result('chef', 'en', {
           ancestryGraph: lineage([
-            { stage: 'Proto-Indo-European', form: '*kaput', isReconstructed: true },
-            { stage: 'Latin', form: 'caput' },
-            { stage: 'French', form: 'Chef' },
+            {
+              stage: 'Proto-Indo-European',
+              form: '*kaput',
+              isReconstructed: true,
+              confidence: 'high',
+            },
+            { stage: 'Latin', form: 'caput', confidence: 'high' },
+            { stage: 'French', form: 'Chef', confidence: 'high' },
+            {
+              stage: 'French',
+              form: 'chevet',
+              evidence: [{ source: 'wiktionary', snippet: 'from French chevet' }],
+            },
+            { stage: 'French', form: 'unattested' },
             { stage: 'French', form: 'tête', confidence: 'low' },
-            { stage: 'English', form: 'chef' },
+            { stage: 'English', form: 'chef', confidence: 'high' },
           ]),
         }),
         result('chef', 'fr', { transliteration: '' }),
@@ -291,6 +414,7 @@ describe('write-time index', () => {
       { tracedAt: '2026-12-05T10:00:00.000Z' }
     )
     await recordPublishedEntry(chef)
+    expect(redis.calls).toContain('pipeline')
     expect(redis.zsets.get(CORPUS_WORDS_KEY)?.get('chef')).toBe(Date.parse(chef.tracedAt))
     const meta = JSON.parse(redis.hashes.get(CORPUS_META_KEY)!.get('chef')!)
     expect(meta).toMatchObject({
@@ -299,22 +423,31 @@ describe('write-time index', () => {
       lastmod: '2026-12-05T10:00:00.000Z',
     })
     expect(meta.summary).toContain('chef has a documented history')
-    // Only the attested French stage in a supported language is indexed; the
-    // English self-stage, Latin, reconstructed and low-confidence forms are not.
-    expect([...redis.sets.keys()]).toEqual([reverseKey('fr', 'chef')])
+    // Only affirmatively attested French stages in a supported language are indexed;
+    // the English self-stage, Latin, reconstructed, unattested and low-confidence forms are not.
+    expect([...redis.sets.keys()].sort()).toEqual([
+      reverseKey('fr', 'chef'),
+      reverseKey('fr', 'chevet'),
+    ])
     expect(await getReverseRelatedWords('chef', 'fr')).toEqual([{ word: 'chef', language: 'en' }])
+    expect(await getReverseRelatedWords('chevet', 'fr')).toEqual([{ word: 'chef', language: 'en' }])
+    expect(await getReverseRelatedWords('unattested', 'fr')).toEqual([])
     expect(await getReverseRelatedWords('chef', 'en')).toEqual([])
   })
 
   test('re-indexing replaces stale relationships, and unpublishable entries leave the index', async () => {
     const first = entry('nice', [
-      result('nice', 'en', { ancestryGraph: lineage([{ stage: 'French', form: 'nice' }]) }),
+      result('nice', 'en', {
+        ancestryGraph: lineage([{ stage: 'French', form: 'nice', confidence: 'high' }]),
+      }),
     ])
     await recordPublishedEntry(first)
     expect(redis.sets.has(reverseKey('fr', 'nice'))).toBe(true)
     await recordPublishedEntry(
       entry('nice', [
-        result('nice', 'en', { ancestryGraph: lineage([{ stage: 'Spanish', form: 'necio' }]) }),
+        result('nice', 'en', {
+          ancestryGraph: lineage([{ stage: 'Spanish', form: 'necio', confidence: 'medium' }]),
+        }),
       ])
     )
     expect(redis.sets.has(reverseKey('fr', 'nice'))).toBe(false)
@@ -330,6 +463,7 @@ describe('write-time index', () => {
     const stages = Array.from({ length: MAX_REVERSE_KEYS_PER_ENTRY + 10 }, (_, index) => ({
       stage: 'Italian',
       form: `forma${'abcdefghijklmnopqrstuvwxyz'[index % 26]}${'abcdefghijklmnopqrstuvwxyz'[Math.floor(index / 26)]}`,
+      confidence: 'high' as const,
     }))
     await recordPublishedEntry(
       entry('form', [result('form', 'en', { ancestryGraph: lineage(stages) })])
@@ -395,6 +529,81 @@ describe('corpus reads', () => {
     const scans = redis.calls.filter((call) => call === 'scan').length
     expect(await getPublishedCorpus()).toEqual([])
     expect(redis.calls.filter((call) => call === 'scan').length).toBe(scans)
+    expect(redis.strings.has(CORPUS_BACKFILL_MARKER_KEY)).toBe(true)
+    expect(redis.strings.has(CORPUS_BACKFILL_LOCK_KEY)).toBe(false)
+  })
+
+  test('live write before first corpus read still triggers backfill via completion marker', async () => {
+    // Pre-existing durable entry not yet in corpus:v1:words
+    redis.strings.set('entry:v1:legacy', JSON.stringify(entry('legacy', [result('legacy')])))
+    // Live write populates corpus:v1:words (ZCARD becomes 1) before first corpus read
+    await recordPublishedEntry(entry('fresh', [result('fresh')]))
+    expect(redis.zsets.get(CORPUS_WORDS_KEY)?.size).toBe(1)
+    expect(redis.strings.has(CORPUS_BACKFILL_MARKER_KEY)).toBe(false)
+
+    const corpus = await getPublishedCorpus()
+    expect(corpus.map(({ word }) => word).sort()).toEqual(['fresh', 'legacy'])
+    expect(redis.strings.has(CORPUS_BACKFILL_MARKER_KEY)).toBe(true)
+  })
+
+  test('interrupted backfill does not set completion marker, releases lock, and retries cleanly', async () => {
+    redis.strings.set('entry:v1:alpha', JSON.stringify(entry('alpha', [result('alpha')])))
+    redis.strings.set('entry:v1:beta', JSON.stringify(entry('beta', [result('beta')])))
+    redis.strings.set('entry:v1:gamma', JSON.stringify(entry('gamma', [result('gamma')])))
+    const originalScan = redis.scan
+    let scanCalls = 0
+    redis.scan = async (...args) => {
+      scanCalls++
+      if (scanCalls === 2) throw new Error('redis outage mid-scan')
+      return originalScan(...args)
+    }
+
+    await expect(getPublishedCorpus()).rejects.toThrow('redis outage mid-scan')
+    expect(redis.strings.has(CORPUS_BACKFILL_MARKER_KEY)).toBe(false)
+    expect(redis.strings.has(CORPUS_BACKFILL_LOCK_KEY)).toBe(false)
+
+    // Restore scan: retry completes backfill for all entries and writes durable marker
+    redis.scan = originalScan
+    const corpus = await getPublishedCorpus()
+    expect(corpus.map(({ word }) => word).sort()).toEqual(['alpha', 'beta', 'gamma'])
+    expect(redis.strings.has(CORPUS_BACKFILL_MARKER_KEY)).toBe(true)
+  })
+
+  test('concurrent backfill skips while lock is held without marking completion', async () => {
+    redis.strings.set('entry:v1:chat', JSON.stringify(entry('chat', [result('chat')])))
+    redis.strings.set(CORPUS_BACKFILL_LOCK_KEY, 'other-worker-token')
+    expect(await backfillPublishedCorpus()).toBe(0)
+    expect(redis.strings.has(CORPUS_BACKFILL_MARKER_KEY)).toBe(false)
+    expect(redis.strings.get(CORPUS_BACKFILL_LOCK_KEY)).toBe('other-worker-token')
+  })
+
+  test('backfill never overwrites a newer live meta entry and never resurrects a withdrawn entry', async () => {
+    const older = entry('nice', [result('nice', 'en', { lore: 'Old lore text before retrace.' })], {
+      tracedAt: '2026-12-01T00:00:00.000Z',
+    })
+    const newer = entry(
+      'nice',
+      [result('nice', 'en', { lore: 'Newer live lore text from retrace.' })],
+      { tracedAt: '2026-12-05T00:00:00.000Z' }
+    )
+    redis.strings.set('entry:v1:nice', JSON.stringify(older))
+    redis.strings.set(
+      'entry:v1:withdrawn',
+      JSON.stringify(entry('withdrawn', [result('withdrawn')]))
+    )
+    await recordPublishedEntry(newer)
+
+    // Simulate concurrent withdrawal of `withdrawn` right after mget returns it
+    const originalPersist = redis.persist
+    redis.persist = async (key: string) => {
+      if (key === 'entry:v1:withdrawn') redis.strings.delete('entry:v1:withdrawn')
+      return originalPersist(key)
+    }
+
+    const corpus = await getPublishedCorpus()
+    expect(corpus.map(({ word }) => word)).toEqual(['nice'])
+    expect(corpus[0].lastmod).toBe('2026-12-05T00:00:00.000Z')
+    expect(corpus[0].summary).toContain('Newer live lore text')
   })
 
   test('rethrows Redis failures so cached snapshots survive, and is empty without Redis', async () => {
@@ -460,9 +669,19 @@ describe('corpus reads', () => {
       [{ word: 'absent' }, { word: 'nice' }, { word: 'chat', language: 'en' }],
       4
     )
-    expect(featured[0]).toMatchObject({ word: 'nice', language: 'en' })
+    expect(featured[0]).toMatchObject({ word: 'nice', language: 'en', primaryLanguage: 'en' })
     expect(featured[0].summary).toContain('nice has a documented history')
     expect(featured.map(({ word }) => word)).toEqual(['nice', 'gatto', '津波', 'chat'])
+    await recordPublishedEntry(
+      entry('bilingual', [result('bilingual', 'en'), result('bilingual', 'fr')])
+    )
+    const secondaryFeatured = await getFeaturedPublishedWords(
+      [{ word: 'bilingual', language: 'fr' }],
+      1
+    )
+    expect(secondaryFeatured).toEqual([
+      { word: 'bilingual', language: 'fr', primaryLanguage: 'en' },
+    ])
     expect((await getFeaturedPublishedWords([], 6)).map(({ word }) => word)).toEqual([
       'gatto',
       '津波',

@@ -554,6 +554,115 @@ describe('/word/[word] generateMetadata', () => {
     })
   })
 
+  test('omits JSON-LD citation when scoped history sources are empty rather than borrowing another history', async () => {
+    const base = publishableResult({
+      word: 'bank',
+      definition: 'A financial institution.',
+      lore: 'Italian banca, the moneylender’s bench.',
+      sources: [
+        {
+          name: 'wiktionary',
+          url: 'https://en.wiktionary.org/wiki/bank',
+          word: 'bank',
+          historyIds: ['history:en:bank:1'],
+        },
+      ],
+    })
+    const riverHistory = {
+      ...base.histories[0],
+      id: 'history:en:bank:2',
+      label: 'river bank',
+      definition: 'The sloping edge of a river.',
+      lore: 'Old Norse bakki, a ridge or riverbank.',
+    }
+    const multi: EtymologyResult = {
+      ...base,
+      histories: [base.histories[0], riverHistory],
+    }
+    cachedEntry = entryFor([multi])
+
+    const primaryPage = await WordPage(paramsFor('bank'))
+    const primaryWebPage = (
+      jsonLdFromPage(primaryPage)['@graph'] as Array<Record<string, unknown>>
+    ).find((node) => node['@type'] === 'WebPage')
+    expect(primaryWebPage?.citation).toEqual(['https://en.wiktionary.org/wiki/bank'])
+
+    const secondHistoryPage = await WordPage(
+      paramsFor('bank', undefined, { history: 'history:en:bank:2' })
+    )
+    const secondWebPage = (
+      jsonLdFromPage(secondHistoryPage)['@graph'] as Array<Record<string, unknown>>
+    ).find((node) => node['@type'] === 'WebPage')
+    expect(secondWebPage?.citation).toBeUndefined()
+  })
+
+  test('unifies primary published language across bare, primary, and secondary routes when first stored language is unpublishable', async () => {
+    const unpublishableEn = etymologyResult({
+      word: 'chat',
+      language: 'en',
+      definition: 'Informal talk.',
+      sources: [],
+    })
+    const publishableFr = publishableResult({
+      word: 'chat',
+      language: 'fr',
+      definition: 'A cat.',
+    })
+    cachedEntry = entryFor([unpublishableEn, publishableFr])
+
+    const bareMeta = await generateMetadata(paramsFor('chat'))
+    expect(bareMeta.alternates?.canonical).toBe('/word/chat')
+    expect(bareMeta.robots).toBeUndefined()
+    expect(bareMeta.description).toStartWith('A cat.')
+    const barePage = await WordPage(paramsFor('chat'))
+    expect(barePage.props.children[1].props.children.props.language).toBe('fr')
+
+    const frMeta = await generateMetadata(paramsFor('chat', 'fr'))
+    expect(frMeta.alternates?.canonical).toBe('/word/chat')
+    expect(frMeta.robots).toBeUndefined()
+
+    const enMeta = await generateMetadata(paramsFor('chat', 'en'))
+    expect(enMeta.alternates?.canonical).toBe('/word/en/chat')
+    expect(enMeta.robots).toEqual({ index: false, follow: true })
+  })
+
+  test('retained valid history stays publishable even when its latest retrace failed', async () => {
+    const retainedEn = publishableResult({
+      word: 'chat',
+      language: 'en',
+      definition: 'Informal talk.',
+    })
+    const publishableFr = publishableResult({
+      word: 'chat',
+      language: 'fr',
+      definition: 'A cat.',
+    })
+    cachedEntry = entryFor([retainedEn, publishableFr], true, {
+      incomplete: true,
+      researchIncomplete: false,
+      failedLanguages: {
+        en: {
+          kind: 'transient',
+          message: 'Temporary source failure.',
+          retryAt: '2026-12-01T00:05:00.000Z',
+        },
+      },
+    })
+
+    const bareMeta = await generateMetadata(paramsFor('chat'))
+    expect(bareMeta.alternates?.canonical).toBe('/word/chat')
+    expect(bareMeta.robots).toBeUndefined()
+    expect(bareMeta.description).toStartWith('Informal talk.')
+
+    const enMeta = await generateMetadata(paramsFor('chat', 'en'))
+    expect(enMeta.alternates?.canonical).toBe('/word/chat')
+    expect(enMeta.robots).toBeUndefined()
+
+    const frMeta = await generateMetadata(paramsFor('chat', 'fr'))
+    expect(frMeta.alternates?.canonical).toBe('/word/fr/chat')
+    expect(frMeta.robots).toBeUndefined()
+  })
+
   test('invalid word: rejects via notFound', async () => {
     cachedEntry = null
     await expect(generateMetadata(paramsFor('not%20a%20word%21%21'))).rejects.toThrow()

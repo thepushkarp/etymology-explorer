@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
-import { SITE_HOST, SITE_ORIGIN } from '@/lib/site'
+import { isNonProductionRequest } from '@/lib/channelRobots'
+import { SITE_ORIGIN } from '@/lib/site'
 
 // Render dynamically per request host so preview deployments (*.vercel.app) and
 // beta.etymex.com never inherit a build-time static production robots.txt.
@@ -36,36 +37,6 @@ const TRAINING_CRAWLERS = [
 ]
 
 const AI_SEARCH_CRAWLERS = ['OAI-SearchBot', 'ChatGPT-User', 'PerplexityBot', 'Claude-SearchBot']
-
-function normalizeHost(raw: string | null | undefined): string {
-  if (!raw) return ''
-  const first = raw.split(',')[0]?.trim().toLowerCase() ?? ''
-  if (!first) return ''
-  if (first.startsWith('[')) {
-    const end = first.indexOf(']')
-    return end > 0 ? first.slice(1, end) : first
-  }
-  return first.replace(/:\d+$/, '')
-}
-
-function requestHost(request?: Request): string {
-  if (!request) return ''
-  const headerHost =
-    normalizeHost(request.headers.get('x-forwarded-host')) ||
-    normalizeHost(request.headers.get('host'))
-  if (headerHost) return headerHost
-  try {
-    return normalizeHost(new URL(request.url).hostname)
-  } catch {
-    return ''
-  }
-}
-
-function isNonProductionRequest(request?: Request): boolean {
-  if (process.env.NEXT_PUBLIC_APP_CHANNEL === 'beta') return true
-  const host = requestHost(request)
-  return host !== '' && host !== SITE_HOST && host !== 'localhost' && host !== '127.0.0.1'
-}
 
 export function GET(request?: Request) {
   const nonProduction = isNonProductionRequest(request)

@@ -1,8 +1,8 @@
 import type { Metadata } from 'next'
 import { JsonLd } from '@/components/JsonLd'
 import { Landing } from '@/components/Landing'
-import { getFeaturedPublishedWords, type FeaturedWord } from '@/lib/corpusIndex'
-import { PREFERRED_FEATURED_EXAMPLES } from '@/lib/landingExamples'
+import type { FeaturedWord } from '@/lib/corpusIndex'
+import { getCachedFeaturedWords } from '@/lib/tracedWords'
 
 export const metadata: Metadata = {
   alternates: { canonical: '/' },
@@ -16,7 +16,7 @@ export const revalidate = 3600
 /** Published featured words; any corpus failure yields the curated fallback. */
 async function loadInitialFeatured(): Promise<FeaturedWord[]> {
   try {
-    return await getFeaturedPublishedWords(PREFERRED_FEATURED_EXAMPLES)
+    return await getCachedFeaturedWords()
   } catch {
     return []
   }

@@ -15,6 +15,7 @@
  * - `corpus:v1:revsrc:{word}` JSON array of the reverse keys a word contributed,
  *   so re-indexing and withdrawal remove exactly what the word added.
  */
+import { randomUUID } from 'node:crypto'
 import type { AncestryStage, EtymologyResult, WordEntry } from './types'
 import { getRedis } from './redis'
 import { WordEntrySchema } from './schemas/etymology'
@@ -28,6 +29,7 @@ import { recentSearchPreview } from './recentSearchPreview'
 import { historyEntry } from './resultHistories'
 import { canonicalizeWord, isValidWord } from './validation'
 import { safeError } from './errorUtils'
+import { isAffirmativelyAttestedStage } from './wordLinks'
 
 /** Next.js cache tag of the daily published-corpus snapshot (lib/tracedWords.ts). */
 export const CORPUS_SNAPSHOT_TAG = 'traced-words'
@@ -35,9 +37,11 @@ export const CORPUS_WORDS_KEY = 'corpus:v1:words'
 export const CORPUS_META_KEY = 'corpus:v1:meta'
 export const CORPUS_REV_PREFIX = 'corpus:v1:rev:'
 export const CORPUS_REV_SOURCE_PREFIX = 'corpus:v1:revsrc:'
-/** Present while a completed backfill found nothing, so empty corpora are not rescanned per request. */
+/** Durable marker set only after a full backfill SCAN completes cleanly. */
 export const CORPUS_BACKFILL_MARKER_KEY = 'corpus:v1:backfilled'
-const BACKFILL_MARKER_TTL_SECONDS = 86400
+/** Short-TTL owner-token lock coordinating concurrent corpus backfills. */
+export const CORPUS_BACKFILL_LOCK_KEY = 'corpus:v1:backfill-lock'
+const BACKFILL_LOCK_TTL_SECONDS = 120
 // Mirrors ENTRY_PREFIX in lib/cache.ts; duplicated to avoid a circular import.
 const DURABLE_ENTRY_PREFIX = 'entry:v1:'
 const BACKFILL_SCAN_COUNT = 500
@@ -64,6 +68,8 @@ type CorpusMeta = Omit<CorpusEntry, 'word'>
 export interface FeaturedWord {
   word: string
   language: LanguageCode
+  /** Canonical language of bare /word/{word}; links qualify when `language !== primaryLanguage`. */
+  primaryLanguage?: LanguageCode
   summary?: string
 }
 
@@ -87,11 +93,11 @@ function hasEtymologyContent(fields: Pick<EtymologyResult, 'lore' | 'roots' | 'a
  * Narrow publication gate. Excludes only clearly non-publishable results:
  * provisional (partial-research) traces, results without real sources, stub
  * text, and lookup-only shells with no etymological content. Uncertain or
- * unknown-origin accounts and Japanese reading entries remain publishable.
+ * unknown-origin accounts, Japanese reading entries, and valid retained
+ * histories whose latest sibling or refresh attempt failed remain publishable.
  */
 export function isPublishableResult(result: EtymologyResult, entry?: PublicationScope): boolean {
   if (!result || isProvisional(entry)) return false
-  if (entry?.failedLanguages?.[result.language]) return false
   if (!result.sources?.some((source) => source && source.name !== 'synthesized')) return false
   const histories = Array.isArray(result.histories) ? result.histories : []
   const texts = new Set(
@@ -122,13 +128,26 @@ export function getPublishableLanguages(entry: WordEntry): LanguageCode[] {
   })
 }
 
+/**
+ * Shared canonical primary-language decision for bare `/word/{word}` across
+ * the corpus index (sitemap and hubs), word pages (SSR and metadata), and OG
+ * cards. Prefers the first publishable language in entry priority order and
+ * falls back to `entry.languages[0]` only when no language is publishable.
+ */
+export function resolvePrimaryPublishedLanguage(
+  entry: WordEntry | undefined
+): LanguageCode | undefined {
+  if (!entry) return undefined
+  return getPublishableLanguages(entry)[0] ?? entry.languages?.[0]
+}
+
 function lastmodMs(entry: WordEntry): number {
   const parsed = Date.parse(entry.tracedAt)
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
 }
 
 function buildMeta(entry: WordEntry, languages: LanguageCode[]): CorpusMeta {
-  const primaryLanguage = languages[0]
+  const primaryLanguage = resolvePrimaryPublishedLanguage(entry) ?? languages[0]
   const transliterations: Partial<Record<LanguageCode, string>> = {}
   for (const language of languages) {
     const result = entry.entries[language]!
@@ -172,7 +191,7 @@ export function reverseRelationships(
     if (!result) continue
     for (const stage of stagesOf(result)) {
       if (keys.size >= MAX_REVERSE_KEYS_PER_ENTRY) return keys
-      if (!stage || stage.isReconstructed || stage.confidence === 'low') continue
+      if (!isAffirmativelyAttestedStage(stage)) continue
       if (typeof stage.form !== 'string' || typeof stage.stage !== 'string') continue
       const raw = stage.form.trim()
       if (!raw || raw.startsWith('*')) continue
@@ -208,11 +227,47 @@ function membersForWord(word: string): string[] {
 
 type Redis = NonNullable<ReturnType<typeof getRedis>>
 
-async function clearReverseKeys(redis: Redis, word: string): Promise<void> {
+async function writeIndexedEntry(
+  redis: Redis,
+  word: string,
+  entry: WordEntry,
+  languages: LanguageCode[]
+): Promise<void> {
+  const meta = buildMeta(entry, languages)
+  const reverse = reverseRelationships(entry, languages)
   const previous = parseStringArray(await redis.get(`${CORPUS_REV_SOURCE_PREFIX}${word}`))
-  if (!previous.length) return
   const members = membersForWord(word)
-  await Promise.all(previous.map((key) => redis.srem(key, ...members)))
+  if (typeof redis.pipeline === 'function') {
+    const pipeline = redis.pipeline()
+    for (const key of previous) pipeline.srem(key, ...members)
+    pipeline.zadd(CORPUS_WORDS_KEY, { score: lastmodMs(entry), member: word })
+    pipeline.hset(CORPUS_META_KEY, { [word]: JSON.stringify(meta) })
+    for (const [key, setMembers] of reverse) {
+      const [first, ...rest] = [...setMembers]
+      pipeline.sadd(key, first, ...rest)
+    }
+    if (reverse.size) {
+      pipeline.set(`${CORPUS_REV_SOURCE_PREFIX}${word}`, JSON.stringify([...reverse.keys()]))
+    } else {
+      pipeline.del(`${CORPUS_REV_SOURCE_PREFIX}${word}`)
+    }
+    await pipeline.exec()
+    return
+  }
+  if (previous.length) {
+    await Promise.all(previous.map((key) => redis.srem(key, ...members)))
+  }
+  await Promise.all([
+    redis.zadd(CORPUS_WORDS_KEY, { score: lastmodMs(entry), member: word }),
+    redis.hset(CORPUS_META_KEY, { [word]: JSON.stringify(meta) }),
+    ...[...reverse].map(([key, setMembers]) => {
+      const [first, ...rest] = [...setMembers]
+      return redis.sadd(key, first, ...rest)
+    }),
+    reverse.size
+      ? redis.set(`${CORPUS_REV_SOURCE_PREFIX}${word}`, JSON.stringify([...reverse.keys()]))
+      : redis.del(`${CORPUS_REV_SOURCE_PREFIX}${word}`),
+  ])
 }
 
 /** Index or re-index one durable entry; entries with no publishable language are removed. */
@@ -225,20 +280,7 @@ export async function recordPublishedEntry(entry: WordEntry): Promise<void> {
     await removePublishedEntry(word)
     return
   }
-  const meta = buildMeta(entry, languages)
-  const reverse = reverseRelationships(entry, languages)
-  await clearReverseKeys(redis, word)
-  await Promise.all([
-    redis.zadd(CORPUS_WORDS_KEY, { score: lastmodMs(entry), member: word }),
-    redis.hset(CORPUS_META_KEY, { [word]: JSON.stringify(meta) }),
-    ...[...reverse].map(([key, members]) => {
-      const [first, ...rest] = [...members]
-      return redis.sadd(key, first, ...rest)
-    }),
-    reverse.size
-      ? redis.set(`${CORPUS_REV_SOURCE_PREFIX}${word}`, JSON.stringify([...reverse.keys()]))
-      : redis.del(`${CORPUS_REV_SOURCE_PREFIX}${word}`),
-  ])
+  await writeIndexedEntry(redis, word, entry, languages)
 }
 
 /** Remove a word and every reverse relationship it contributed. */
@@ -246,7 +288,20 @@ export async function removePublishedEntry(word: string): Promise<void> {
   const redis = getRedis()
   if (!redis) return
   const normalized = canonicalizeWord(word)
-  await clearReverseKeys(redis, normalized)
+  const previous = parseStringArray(await redis.get(`${CORPUS_REV_SOURCE_PREFIX}${normalized}`))
+  const members = membersForWord(normalized)
+  if (typeof redis.pipeline === 'function') {
+    const pipeline = redis.pipeline()
+    for (const key of previous) pipeline.srem(key, ...members)
+    pipeline.zrem(CORPUS_WORDS_KEY, normalized)
+    pipeline.hdel(CORPUS_META_KEY, normalized)
+    pipeline.del(`${CORPUS_REV_SOURCE_PREFIX}${normalized}`)
+    await pipeline.exec()
+    return
+  }
+  if (previous.length) {
+    await Promise.all(previous.map((key) => redis.srem(key, ...members)))
+  }
   await Promise.all([
     redis.zrem(CORPUS_WORDS_KEY, normalized),
     redis.hdel(CORPUS_META_KEY, normalized),
@@ -291,43 +346,77 @@ function parseMeta(word: string, value: unknown): CorpusEntry | null {
   }
 }
 
+async function readExistingMeta(redis: Redis, word: string): Promise<CorpusEntry | null> {
+  const values = await redis.hmget<Record<string, unknown>>(CORPUS_META_KEY, word)
+  return values ? parseMeta(word, values[word]) : null
+}
+
 /**
  * Rebuild the index from every durable entry (no batch cap) and clear the
- * expiry of entries written under the old one-year TTL. Errors propagate.
+ * expiry of entries written under the old one-year TTL. Coordinated with an
+ * owner-token lock; the durable completion marker is set only after a full
+ * SCAN completes cleanly without errors. Errors propagate.
  */
 export async function backfillPublishedCorpus(): Promise<number> {
   const redis = getRedis()
   if (!redis) return 0
-  let cursor = '0'
+  const token = randomUUID()
+  const acquired = await redis.set(CORPUS_BACKFILL_LOCK_KEY, token, {
+    nx: true,
+    ex: BACKFILL_LOCK_TTL_SECONDS,
+  })
+  if (acquired !== 'OK') return 0
   let indexed = 0
-  do {
-    const [nextCursor, keys] = await redis.scan(cursor, {
-      match: `${DURABLE_ENTRY_PREFIX}*`,
-      count: BACKFILL_SCAN_COUNT,
-    })
-    cursor = String(nextCursor)
-    for (let start = 0; start < keys.length; start += BACKFILL_READ_BATCH) {
-      const batch = keys.slice(start, start + BACKFILL_READ_BATCH).map(String)
-      const values = await redis.mget<unknown[]>(...batch)
-      await Promise.all(
-        values.map(async (value, index) => {
-          if (!value) return
-          const parsed = WordEntrySchema.safeParse(value)
-          const word = batch[index].slice(DURABLE_ENTRY_PREFIX.length)
-          if (!parsed.success || parsed.data.word !== word) return
-          // Entries written before durable entries stopped expiring still carry
-          // their one-year TTL; the one-time backfill clears it.
-          await redis.persist(batch[index])
-          const entry = parsed.data as WordEntry
-          if (!getPublishableLanguages(entry).length) return
-          await recordPublishedEntry(entry)
-          indexed++
-        })
-      )
+  try {
+    if (await redis.exists(CORPUS_BACKFILL_MARKER_KEY)) return 0
+    let cursor = '0'
+    do {
+      const [nextCursor, keys] = await redis.scan(cursor, {
+        match: `${DURABLE_ENTRY_PREFIX}*`,
+        count: BACKFILL_SCAN_COUNT,
+      })
+      cursor = String(nextCursor)
+      for (let start = 0; start < keys.length; start += BACKFILL_READ_BATCH) {
+        const batch = keys.slice(start, start + BACKFILL_READ_BATCH).map(String)
+        const values = await redis.mget<unknown[]>(...batch)
+        await Promise.all(
+          values.map(async (value, index) => {
+            if (!value) return
+            const durableKey = batch[index]
+            const parsed = WordEntrySchema.safeParse(value)
+            const word = durableKey.slice(DURABLE_ENTRY_PREFIX.length)
+            if (!parsed.success || parsed.data.word !== word) return
+            // Entries written before durable entries stopped expiring still carry
+            // their one-year TTL; the one-time backfill clears it.
+            await redis.persist(durableKey)
+            // Re-verify the durable entry still exists (not concurrently withdrawn)
+            // and never overwrite a newer live corpus:v1:meta record.
+            const liveRaw = await redis.get(durableKey)
+            if (!liveRaw) return
+            const liveParsed = WordEntrySchema.safeParse(liveRaw)
+            if (!liveParsed.success || liveParsed.data.word !== word) return
+            const entry = liveParsed.data as WordEntry
+            const languages = getPublishableLanguages(entry)
+            if (!languages.length) return
+            const existingMeta = await readExistingMeta(redis, word)
+            if (existingMeta && Date.parse(existingMeta.lastmod) > lastmodMs(entry)) return
+            await writeIndexedEntry(redis, word, entry, languages)
+            indexed++
+          })
+        )
+      }
+    } while (cursor !== '0')
+    await redis.set(CORPUS_BACKFILL_MARKER_KEY, 1)
+    return indexed
+  } finally {
+    try {
+      if ((await redis.get(CORPUS_BACKFILL_LOCK_KEY)) === token) {
+        await redis.del(CORPUS_BACKFILL_LOCK_KEY)
+      }
+    } catch {
+      // Lock auto-expires via TTL — safe to ignore
     }
-  } while (cursor !== '0')
-  if (!indexed) await redis.set(CORPUS_BACKFILL_MARKER_KEY, 1, { ex: BACKFILL_MARKER_TTL_SECONDS })
-  return indexed
+  }
 }
 
 function pairs(value: unknown[]): Array<[string, number]> {
@@ -346,7 +435,7 @@ function pairs(value: unknown[]): Array<[string, number]> {
 export async function getPublishedCorpus(): Promise<CorpusEntry[]> {
   const redis = getRedis()
   if (!redis) return []
-  if (!(await redis.zcard(CORPUS_WORDS_KEY)) && !(await redis.exists(CORPUS_BACKFILL_MARKER_KEY))) {
+  if (!(await redis.exists(CORPUS_BACKFILL_MARKER_KEY))) {
     await backfillPublishedCorpus()
   }
   const [ranked, meta] = await Promise.all([
@@ -446,6 +535,7 @@ export async function getFeaturedPublishedWords(
     featured.push({
       word: entry.word,
       language,
+      primaryLanguage: entry.primaryLanguage,
       ...(entry.summary && language === entry.primaryLanguage ? { summary: entry.summary } : {}),
     })
   }

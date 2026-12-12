@@ -1,6 +1,13 @@
 import { describe, expect, spyOn, test } from 'bun:test'
 import { NextRequest } from 'next/server'
-import { isNonProductionRequest, legacySearchRedirect, parseWordRoute, proxy } from './proxy'
+import { tryToParsePath } from 'next/dist/lib/try-to-parse-path'
+import {
+  config,
+  isNonProductionRequest,
+  legacySearchRedirect,
+  parseWordRoute,
+  proxy,
+} from './proxy'
 import * as entryCache from './lib/cache'
 import { etymologyResult } from './lib/testSupport/etymologyResult'
 
@@ -126,6 +133,62 @@ describe('beta and preview noindex protection', () => {
     } finally {
       if (previousChannel === undefined) delete process.env.NEXT_PUBLIC_APP_CHANNEL
       else process.env.NEXT_PUBLIC_APP_CHANNEL = previousChannel
+    }
+  })
+
+  test('VERCEL_ENV=preview stays non-production even with spoofed X-Forwarded-Host: etymex.com', async () => {
+    const previousChannel = process.env.NEXT_PUBLIC_APP_CHANNEL
+    const previousVercelEnv = process.env.VERCEL_ENV
+    delete process.env.NEXT_PUBLIC_APP_CHANNEL
+    process.env.VERCEL_ENV = 'preview'
+    try {
+      const spoofed = new NextRequest('https://etymex.com/word/chat', {
+        headers: { 'x-forwarded-host': 'etymex.com', host: 'etymex.com' },
+      })
+      expect(isNonProductionRequest(spoofed)).toBe(true)
+      const response = await proxy(spoofed)
+      expect(response.headers.get('x-robots-tag')).toBe('noindex, nofollow')
+    } finally {
+      if (previousChannel === undefined) delete process.env.NEXT_PUBLIC_APP_CHANNEL
+      else process.env.NEXT_PUBLIC_APP_CHANNEL = previousChannel
+      if (previousVercelEnv === undefined) delete process.env.VERCEL_ENV
+      else process.env.VERCEL_ENV = previousVercelEnv
+    }
+  })
+})
+
+describe('proxy config.matcher', () => {
+  test('matches malformed /word URLs ending in static-looking extensions while skipping real assets', () => {
+    const regexes = config.matcher.map((pattern) => {
+      const parsed = tryToParsePath(pattern)
+      expect(parsed.error).toBeUndefined()
+      expect(parsed.regexStr).toBeDefined()
+      return new RegExp(parsed.regexStr!)
+    })
+    const match = (path: string) => regexes.some((regex) => regex.test(path))
+    for (const path of [
+      '/word',
+      '/word/',
+      '/word/chat',
+      '/word/test.png',
+      '/word/test.json',
+      '/word/bad.svg',
+      '/word/a/b/c.jpg',
+      '/sitemap.xml',
+      '/llms.txt',
+      '/robots.txt',
+    ]) {
+      expect(match(path)).toBe(true)
+    }
+    for (const asset of [
+      '/_next/static/chunks/app.js',
+      '/_next/image',
+      '/favicon.ico',
+      '/favicon.svg',
+      '/fonts/libre.woff2',
+      '/og.png',
+    ]) {
+      expect(match(asset)).toBe(false)
     }
   })
 })

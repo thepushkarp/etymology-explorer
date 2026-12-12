@@ -56,4 +56,17 @@ describe('wordLinks', () => {
     expect(gateWordLink(targets, 'sole', 'it', { requirePublished: true })).toEqual({})
     expect(gateWordLink(undefined, 'sole', 'it', { requirePublished: true })).toBeNull()
   })
+
+  test('gateWordLink guards prototype-chain keys such as constructor and toString', () => {
+    for (const key of ['constructor', 'toString', '__proto__', 'valueOf']) {
+      expect(gateWordLink({}, key, 'en')).toEqual({ rel: 'nofollow' })
+      expect(gateWordLink({}, key, 'en', { requirePublished: true })).toBeNull()
+    }
+    expect(gateWordLink({ constructor: ['en' as const] }, 'constructor', 'en')).toEqual({})
+    expect(
+      gateWordLink({ constructor: ['fr' as const, 'en' as const] }, 'constructor', 'en')
+    ).toEqual({
+      language: 'en',
+    })
+  })
 })

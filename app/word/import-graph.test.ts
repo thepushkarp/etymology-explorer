@@ -15,12 +15,16 @@ const FORBIDDEN_MODULES = ['lib/research.ts', 'lib/llm.ts', 'lib/openrouterRespo
 const CRAWLER_ROUTES = [
   'app/word/[...segments]/page.tsx',
   'app/page.tsx',
+  'app/layout.tsx',
   'app/sitemap.ts',
   'app/words/page.tsx',
   'app/words/[lang]/page.tsx',
   'app/og/route.tsx',
   'app/about/methodology/page.tsx',
+  'app/faq/page.tsx',
+  'app/learn/what-is-etymology/page.tsx',
   'app/api/lookup-group/route.ts',
+  'app/api/random-word/route.ts',
 ]
 
 const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.mts']

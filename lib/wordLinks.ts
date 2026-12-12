@@ -11,18 +11,25 @@ import { canonicalizeWord, isValidWord } from './validation'
 /** Published languages per canonical word, primary language first. */
 export type PublishedTargets = Record<string, LanguageCode[]>
 
+/** True when a stage is non-reconstructed and affirmatively attested by confidence or evidence. */
+export function isAffirmativelyAttestedStage(stage: AncestryStage | null | undefined): boolean {
+  if (!stage || stage.isReconstructed || stage.confidence === 'low') return false
+  return (
+    stage.confidence === 'high' ||
+    stage.confidence === 'medium' ||
+    Boolean(
+      stage.evidence?.some((item) => typeof item?.snippet === 'string' && item.snippet.trim())
+    )
+  )
+}
+
 /** An attested ancestry stage in a supported language can link to its own entry. */
 export function ancestryLinkTarget(stage: AncestryStage): ScriptTarget | undefined {
   const language = languageFromName(stage.stage)
   if (
     !language ||
-    stage.isReconstructed ||
-    stage.confidence === 'low' ||
-    !(
-      stage.confidence === 'high' ||
-      stage.confidence === 'medium' ||
-      stage.evidence?.some((item) => item.snippet.trim())
-    ) ||
+    !isAffirmativelyAttestedStage(stage) ||
+    typeof stage.form !== 'string' ||
     /^-|-$/.test(stage.form.trim()) ||
     !isValidWord(stage.form)
   )
@@ -146,7 +153,9 @@ export function gateWordLink(
     if (requirePublished) return null
     return qualify ? { language } : {}
   }
-  const published = targets[canonicalizeWord(word)]
+  const key = canonicalizeWord(word)
+  const rawPublished = Object.hasOwn(targets, key) ? targets[key] : undefined
+  const published = Array.isArray(rawPublished) ? rawPublished : undefined
   if (published?.includes(language)) {
     return published[0] === language ? {} : { language }
   }

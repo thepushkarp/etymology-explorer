@@ -23,7 +23,7 @@ Every entry is written in English; usage examples appear in the word's own langu
 - Merged spelling URL: `https://etymex.com/word/{word}` — holds all traced language histories for a given spelling in separate tabs.
 - Language-qualified URL: `https://etymex.com/word/{language}/{word}` — selects a specific language (`en`, `it`, `es`, `fr`, `pt`, `hi`, `ur`, `sa`, `ja`).
 - [Word index](https://etymex.com/words): lists all published traced entries.
-- Language hubs: `https://etymex.com/words/{language}` — browse published entries for a single language (for example `https://etymex.com/words/en`, `https://etymex.com/words/fr`, `https://etymex.com/words/ja`).
+- Language hubs: `https://etymex.com/words/{language}` — browse published entries for a single language (for example `https://etymex.com/words/english`, `https://etymex.com/words/french`, `https://etymex.com/words/japanese`).
 - [XML sitemap](https://etymex.com/sitemap.xml): canonical list of published entries and guides.
 
 ## Cached entries vs. untraced words

@@ -499,6 +499,14 @@ export async function getCachedEntriesBatch(
   return result
 }
 
+function legacyEntryKeys(normalized: string): string[] {
+  return SUPPORTED_LANGUAGE_CODES.map((language) =>
+    language === 'en'
+      ? `${LEGACY_ETYMOLOGY_PREFIX}${normalized}`
+      : `${LEGACY_BETA_ETYMOLOGY_PREFIX}${language}:${normalized}`
+  )
+}
+
 /** Validate on read; freshness never removes a word from the durable corpus. */
 export async function getCachedEntry(
   word: string,
@@ -530,11 +538,7 @@ export async function getCachedEntry(
     }
 
     if (options?.durableOnly) return null
-    const legacyKeys = SUPPORTED_LANGUAGE_CODES.map((language) =>
-      language === 'en'
-        ? `${LEGACY_ETYMOLOGY_PREFIX}${normalized}`
-        : `${LEGACY_BETA_ETYMOLOGY_PREFIX}${language}:${normalized}`
-    )
+    const legacyKeys = legacyEntryKeys(normalized)
     let legacyEntries: Partial<Record<LanguageCode, unknown>>
     let hadLegacyFailure = false
     if (typeof redis.mget === 'function') {
@@ -630,26 +634,32 @@ export async function cacheEntry(
 }
 
 /**
- * Explicitly withdraw a published word: delete its durable entry, remove it
- * from the corpus index, and invalidate its word page.
+ * Explicitly withdraw a published word: delete its durable entry and all legacy
+ * keys (so subsequent reads cannot resurrect it), remove it from the corpus
+ * index, and invalidate its word page and corpus snapshot.
  */
 export async function withdrawPublishedEntry(word: string): Promise<void> {
   const redis = getRedis()
   const normalized = canonicalizeWord(word)
   if (!redis) throw new Error(`Could not withdraw entry "${normalized}": Redis is not configured`)
   try {
-    await redis.del(`${ENTRY_PREFIX}${normalized}`)
-    await removePublishedEntry(normalized)
+    await redis.del(`${ENTRY_PREFIX}${normalized}`, ...legacyEntryKeys(normalized))
   } catch (error) {
     throw new Error(`Could not withdraw entry "${normalized}": ${safeError(error)}`)
   }
   try {
-    after(() => {
-      revalidateTag(etymologyWordTag(normalized), { expire: 0 })
-      revalidateTag(CORPUS_SNAPSHOT_TAG, { expire: 0 })
-    })
+    await removePublishedEntry(normalized)
   } catch (error) {
-    console.warn('[Cache] Word page revalidation skipped:', safeError(error))
+    throw new Error(`Could not withdraw entry "${normalized}": ${safeError(error)}`)
+  } finally {
+    try {
+      after(() => {
+        revalidateTag(etymologyWordTag(normalized), { expire: 0 })
+        revalidateTag(CORPUS_SNAPSHOT_TAG, { expire: 0 })
+      })
+    } catch (error) {
+      console.warn('[Cache] Word page revalidation skipped:', safeError(error))
+    }
   }
 }
 

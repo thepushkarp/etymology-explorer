@@ -54,6 +54,15 @@ export function Landing({ initialFeatured = [] }: LandingProps) {
     : recent.filter((entry) => !language || entry.language === language).slice(0, 4)
   const fallback = [...featuredPreviews(initialFeatured, language), ...curatedPreviews(language)]
   const words = landingSearchPreviews(recentWords, fallback)
+  const secondaryFeatured = new Set(
+    initialFeatured
+      .filter((item) => item.primaryLanguage && item.primaryLanguage !== item.language)
+      .map((item) => `${item.language}:${item.word}`)
+  )
+  const linkLanguageFor = (entry: RecentSearchPreview): LanguageCode | undefined => {
+    if (language) return language
+    return secondaryFeatured.has(`${entry.language}:${entry.word}`) ? entry.language : undefined
+  }
 
   const handleLanguageChange = (next?: LanguageCode) => {
     setLanguage(next)
@@ -148,7 +157,7 @@ export function Landing({ initialFeatured = [] }: LandingProps) {
               >
                 <WordLink
                   word={entry.word}
-                  language={language}
+                  language={linkLanguageFor(entry)}
                   lang="en"
                   className="group flex flex-col items-start gap-1 border-b border-rule py-4"
                 >

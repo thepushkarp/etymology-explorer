@@ -3,6 +3,7 @@ import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { PageFrame } from '@/components/PageFrame'
 import { WordLink } from '@/components/WordLink'
+import { BETA_ROBOTS, isBetaChannel } from '@/lib/channelRobots'
 import {
   LANGUAGES,
   SUPPORTED_LANGUAGE_CODES,
@@ -89,13 +90,18 @@ function describe(language: LanguageCode): string {
 export async function generateMetadata({ params }: LanguageHubProps): Promise<Metadata> {
   const language = await resolveLanguage(params)
   const words = tracedWordsInLanguage(await getTracedWords(), language)
+  const robots = isBetaChannel()
+    ? BETA_ROBOTS
+    : words.length
+      ? undefined
+      : { index: false, follow: true }
   return {
     ...buildPageMetadata({
       title: `${LANGUAGES[language].englishName} word origins`,
       description: describe(language),
       canonical: languageHubPath(language),
     }),
-    ...(words.length ? {} : { robots: { index: false, follow: true } }),
+    ...(robots ? { robots } : {}),
   }
 }
 

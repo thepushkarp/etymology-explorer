@@ -74,4 +74,25 @@ describe('robots.txt route', () => {
       else process.env.NEXT_PUBLIC_APP_CHANNEL = previousChannel
     }
   })
+
+  test('VERCEL_ENV=preview omits Sitemap and sends noindex even with spoofed X-Forwarded-Host: etymex.com', async () => {
+    const previousChannel = process.env.NEXT_PUBLIC_APP_CHANNEL
+    const previousVercelEnv = process.env.VERCEL_ENV
+    delete process.env.NEXT_PUBLIC_APP_CHANNEL
+    process.env.VERCEL_ENV = 'preview'
+    try {
+      const spoofed = GET(
+        new Request('https://etymex.com/robots.txt', {
+          headers: { 'x-forwarded-host': 'etymex.com', host: 'etymex.com' },
+        })
+      )
+      expect(spoofed.headers.get('x-robots-tag')).toBe('noindex, nofollow')
+      expect(await spoofed.text()).not.toContain('Sitemap:')
+    } finally {
+      if (previousChannel === undefined) delete process.env.NEXT_PUBLIC_APP_CHANNEL
+      else process.env.NEXT_PUBLIC_APP_CHANNEL = previousChannel
+      if (previousVercelEnv === undefined) delete process.env.VERCEL_ENV
+      else process.env.VERCEL_ENV = previousVercelEnv
+    }
+  })
 })

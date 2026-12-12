@@ -23,6 +23,7 @@ import {
   getPublishedLanguagesBatch,
   getReverseRelatedWords,
   isPublishableResult,
+  resolvePrimaryPublishedLanguage,
 } from '@/lib/corpusIndex'
 import {
   LANGUAGES,
@@ -227,7 +228,7 @@ function canonicalWordRoute(
   routeLanguage: LanguageCode | undefined,
   entry: WordEntry | undefined
 ): { canonicalLanguage: LanguageCode | undefined; canonicalPath: string } {
-  const primaryLanguage = entry?.languages[0]
+  const primaryLanguage = resolvePrimaryPublishedLanguage(entry)
   const canonicalLanguage =
     routeLanguage && routeLanguage === primaryLanguage ? undefined : routeLanguage
   return { canonicalLanguage, canonicalPath: wordPagePath(word, canonicalLanguage) }
@@ -273,7 +274,6 @@ function buildWordJsonLd({
   heading,
   description,
   display,
-  result,
   transliteration,
   modifiedTime,
 }: {
@@ -283,7 +283,6 @@ function buildWordJsonLd({
   heading: string
   description: string
   display: EtymologyEntry
-  result: EtymologyResult
   transliteration?: string
   modifiedTime?: string
 }) {
@@ -291,10 +290,9 @@ function buildWordJsonLd({
   const termId = `${canonicalUrl}#term`
   const termName = display.sourceTitle ?? word
   const alternateName = transliteration || undefined
-  const sourceList = display.sources.length ? display.sources : result.sources
   const citations = [
     ...new Set(
-      sourceList
+      display.sources
         .filter((source) => source.name !== 'synthesized')
         .map((source) => validHttpUrl(source.url))
         .filter((url): url is string => Boolean(url))
@@ -357,7 +355,7 @@ export async function generateMetadata({
   const selection = selectionFromRoute(resolvedParams.segments, rawSearchParams)
   const cached = await loadCachedEntry(word)
   const readFailed = !cached && (await entryReadFailed(word))
-  const selectedLanguage = language ?? cached?.entry.languages[0]
+  const selectedLanguage = language ?? resolvePrimaryPublishedLanguage(cached?.entry)
   const result = selectedLanguage ? cached?.entry.entries[selectedLanguage] : undefined
   const selected =
     cached && result && selectedLanguage
@@ -451,7 +449,7 @@ export default async function WordPage({ params, searchParams }: WordPageProps) 
       : Promise.resolve(undefined),
   ])
   if (!cached && (await entryReadFailed(word))) dropCdnCopyAfterResponse(word)
-  const selectedLanguage = language ?? cached?.entry.languages[0]
+  const selectedLanguage = language ?? resolvePrimaryPublishedLanguage(cached?.entry)
   const result = selectedLanguage ? cached?.entry.entries[selectedLanguage] : undefined
   const rawLookupGroup =
     selection.lookup && selection.lookup !== word
@@ -523,7 +521,6 @@ export default async function WordPage({ params, searchParams }: WordPageProps) 
         heading: buildHeading(titleWord(word, transliteration), language),
         description: buildDescription(display),
         display,
-        result,
         transliteration,
         modifiedTime: validIsoDate(cached.entry.tracedAt) ?? validIsoDate(cached.entry.freshnessAt),
       })

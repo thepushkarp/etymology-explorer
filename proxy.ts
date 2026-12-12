@@ -7,9 +7,11 @@ import {
   type LanguageCode,
 } from '@/lib/languages'
 import { getCachedSpellingEntry } from '@/lib/cache'
+import { isNonProductionRequest } from '@/lib/channelRobots'
 import { checkRateLimits, type LimiterName } from '@/lib/rateLimit'
-import { SITE_HOST } from '@/lib/site'
 import { canonicalizeWord, isValidWord } from '@/lib/validation'
+
+export { isNonProductionRequest }
 
 // Proxy enforces coarse per-IP caps across API routes. Strict etymology caps
 // (20/min + 30/day) run in app/api/etymology/route.ts only when a request
@@ -17,40 +19,6 @@ import { canonicalizeWord, isValidWord } from '@/lib/validation'
 function limitersFor(pathname: string): LimiterName[] {
   if (pathname === '/api/pronunciation') return ['pronunciation']
   return ['general']
-}
-
-function normalizeHost(raw: string | null | undefined): string {
-  if (!raw) return ''
-  const first = raw.split(',')[0]?.trim().toLowerCase() ?? ''
-  if (!first) return ''
-  if (first.startsWith('[')) {
-    const end = first.indexOf(']')
-    return end > 0 ? first.slice(1, end) : first
-  }
-  return first.replace(/:\d+$/, '')
-}
-
-function requestHost(request: Request): string {
-  const headerHost =
-    normalizeHost(request.headers.get('x-forwarded-host')) ||
-    normalizeHost(request.headers.get('host'))
-  if (headerHost) return headerHost
-  try {
-    return normalizeHost(new URL(request.url).hostname)
-  } catch {
-    return ''
-  }
-}
-
-/**
- * True for beta builds (`NEXT_PUBLIC_APP_CHANNEL === 'beta'`) and any
- * non-production host (such as `beta.etymex.com` or `*.vercel.app` previews),
- * excluding canonical production (`etymex.com`) and local dev (`localhost` / `127.0.0.1`).
- */
-export function isNonProductionRequest(request: Request): boolean {
-  if (process.env.NEXT_PUBLIC_APP_CHANNEL === 'beta') return true
-  const host = requestHost(request)
-  return host !== '' && host !== SITE_HOST && host !== 'localhost' && host !== '127.0.0.1'
 }
 
 /** Legacy /?q=word deep links (and the JSON-LD SearchAction) → canonical word page. */
@@ -198,8 +166,11 @@ export async function proxy(request: NextRequest) {
 export const config = {
   // All pages, API routes, and discovery files (/sitemap.xml, /llms.txt,
   // /robots.txt) so beta/preview hosts receive X-Robots-Tag; skip Next
-  // internals and binary/static assets.
+  // internals and binary/static assets. Keep `/word/:path*` explicit so
+  // malformed word URLs ending in static-looking extensions (`.png`, `.json`,
+  // `.svg`, `.jpg`) never bypass early 404 validation or beta/preview headers.
   matcher: [
+    '/word/:path*',
     '/((?!_next/static|_next/image|favicon\\.ico|favicon\\.svg|fonts/|.*\\.(?:png|jpg|jpeg|gif|webp|svg|ico|json|woff2?)$).*)',
   ],
 }
