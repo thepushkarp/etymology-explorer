@@ -5,17 +5,38 @@ import { etymologyResult } from '@/lib/testSupport/etymologyResult'
 
 let cachedEntry: { entry: WordEntry; stale: boolean } | null = null
 let readFails = false
+let publishedBatchResult = new Map<string, LanguageCode[]>()
+let reverseRelatedResult: Array<{ word: string; language: LanguageCode }> = []
+const publishedBatchCalls: string[][] = []
+const reverseRelatedCalls: Array<{ word: string; language: LanguageCode }> = []
 
-class EntryReadError extends Error {}
+const realCache = await import('@/lib/cache')
+const { EntryReadError } = realCache
 
 mock.module('@/lib/cache', () => ({
+  ...realCache,
   ENTRY_PREFIX: 'entry:test:',
   EntryReadError,
   getCachedEntry: async () => {
     if (readFails) throw new EntryReadError('redis down')
     return cachedEntry
   },
+  getCachedEntriesBatch: async () => new Map(),
+  getCachedSpellingEntry: async () => null,
   etymologyWordTag: (word: string) => word,
+}))
+
+const realCorpusIndex = await import('@/lib/corpusIndex')
+mock.module('@/lib/corpusIndex', () => ({
+  ...realCorpusIndex,
+  getPublishedLanguagesBatch: async (words: string[]) => {
+    publishedBatchCalls.push(words)
+    return publishedBatchResult
+  },
+  getReverseRelatedWords: async (word: string, language: LanguageCode) => {
+    reverseRelatedCalls.push({ word, language })
+    return reverseRelatedResult
+  },
 }))
 
 // Collects work the page schedules for after the response.
@@ -47,6 +68,9 @@ mock.module('@vercel/functions', () => ({
 
 const { default: WordPage, generateMetadata } = await import('./[...segments]/page')
 
+const TRACED_AT = '2026-11-10T00:00:00.000Z'
+const EXPECTED_VERSION = `1-${Math.floor(Date.parse(TRACED_AT) / 1000)}`
+
 const fixture: EtymologyResult = etymologyResult({
   word: 'perfidious',
   pronunciation: '/pərˈfɪdiəs/',
@@ -59,23 +83,54 @@ const fixture: EtymologyResult = etymologyResult({
       relatedWords: ['fidelity', 'confide'],
     },
   ],
-  ancestryGraph: { branches: [] },
+  ancestryGraph: {
+    branches: [
+      {
+        root: 'fides',
+        stages: [
+          { stage: 'Latin', form: 'perfidus', note: 'faithless', confidence: 'high' },
+          { stage: 'French', form: 'perfide', note: 'treacherous', confidence: 'medium' },
+        ],
+      },
+    ],
+  },
+  suggestions: { synonyms: ['treacherous (disloyal)'] },
   lore: 'Perfidious walked out of Latin per fidem decipere — to deceive through trust — and has named betrayers of promises ever since, from Roman rhetoric to the diplomatic insult perfidious Albion.',
   sources: [
     { name: 'etymonline', url: 'https://www.etymonline.com/word/perfidious', word: 'perfidious' },
+    { name: 'wiktionary', url: 'https://en.wiktionary.org/wiki/perfidious', word: 'perfidious' },
+    { name: 'synthesized' },
+    { name: 'wiktionary', url: 'javascript:alert(1)', word: 'perfidious' },
   ],
 })
 
-function entryFor(results: EtymologyResult[], stale = false) {
+const publishableSource = [
+  { name: 'wiktionary' as const, url: 'https://en.wiktionary.org/wiki/test', word: 'test' },
+]
+
+function publishableResult(fields: Parameters<typeof etymologyResult>[0]): EtymologyResult {
+  return etymologyResult({
+    lore: 'Attested across classical and modern dictionaries with documented shifts.',
+    sources: publishableSource,
+    ...fields,
+  })
+}
+
+function entryFor(
+  results: EtymologyResult[],
+  stale = false,
+  extra: Partial<WordEntry> = {}
+): { entry: WordEntry; stale: boolean } {
   return {
     entry: {
       word: results[0].word,
       languages: results.map((result) => result.language),
       entries: Object.fromEntries(results.map((result) => [result.language, result])),
       otherLanguages: [],
-      tracedAt: '2026-11-10T00:00:00.000Z',
+      tracedAt: TRACED_AT,
       revision: 1,
       attemptedLanguages: results.map((result) => result.language),
+      ...extra,
     } satisfies WordEntry,
     stale,
   }
@@ -92,6 +147,16 @@ function paramsFor(
   }
 }
 
+function jsonLdFromPage(page: Awaited<ReturnType<typeof WordPage>>) {
+  const children = Array.isArray(page.props.children) ? page.props.children : []
+  const script = children.find(
+    (child: { type?: unknown; props?: { type?: string } } | null) =>
+      child?.type === 'script' && child.props?.type === 'application/ld+json'
+  )
+  if (!script) return null
+  return JSON.parse(script.props.dangerouslySetInnerHTML.__html)
+}
+
 describe('/word/[word] generateMetadata', () => {
   test('uncached English and other-language phrases have canonical noindex pages', async () => {
     cachedEntry = null
@@ -106,9 +171,10 @@ describe('/word/[word] generateMetadata', () => {
     await expect(generateMetadata(paramsFor('%0Ared%20herring'))).rejects.toThrow()
   })
 
-  test('cache hit: indexable metadata with canonical, description, and word OG image', async () => {
+  test('cache hit: indexable metadata with canonical, description, modifiedTime, and cache-busted OG', async () => {
     cachedEntry = entryFor([fixture])
     const metadata = await generateMetadata(paramsFor('perfidious'))
+    const expectedOg = `/og?word=perfidious&v=${EXPECTED_VERSION}`
 
     expect(metadata.title).toEqual({ absolute: 'Etymology of perfidious — English — EtymEx' })
     expect(metadata.alternates?.canonical).toBe('/word/perfidious')
@@ -118,21 +184,30 @@ describe('/word/[word] generateMetadata', () => {
     expect(metadata.description).toEndWith('…')
     expect(metadata.description?.length).toBeLessThanOrEqual(156)
 
-    expect(metadata.openGraph?.images).toEqual([
-      {
-        url: '/og?word=perfidious',
-        width: 1200,
-        height: 630,
-        alt: 'Etymology of perfidious',
-      },
-    ])
-    const twitter = metadata.twitter as { card?: string; images?: unknown } | undefined
+    expect(metadata.openGraph).toMatchObject({
+      siteName: 'EtymEx',
+      type: 'article',
+      modifiedTime: TRACED_AT,
+      url: '/word/perfidious',
+      images: [
+        {
+          url: expectedOg,
+          width: 1200,
+          height: 630,
+          alt: 'Etymology of perfidious',
+        },
+      ],
+    })
+    const twitter = metadata.twitter as
+      { card?: string; title?: string; description?: string; images?: unknown } | undefined
     expect(twitter?.card).toBe('summary_large_image')
-    expect(twitter?.images).toEqual(['/og?word=perfidious'])
+    expect(twitter?.title).toBe('Etymology of perfidious — English — EtymEx')
+    expect(twitter?.description).toBe(metadata.description ?? undefined)
+    expect(twitter?.images).toEqual([expectedOg])
   })
 
   test('cache hit: canonicalizes mixed-case and percent-encoded params', async () => {
-    cachedEntry = entryFor([fixture])
+    cachedEntry = entryFor([publishableResult({ ...fixture, word: 'café' })])
     const metadata = await generateMetadata(paramsFor('Caf%C3%89'))
 
     expect(metadata.alternates?.canonical).toBe(`/word/${encodeURIComponent('café')}`)
@@ -150,9 +225,206 @@ describe('/word/[word] generateMetadata', () => {
     expect(metadata.openGraph).toBeUndefined()
   })
 
-  test('merged primary page uses the primary language and lists every available language', async () => {
-    const french = etymologyResult({ word: 'chat', language: 'fr', definition: 'A cat.' })
-    const italian = etymologyResult({ word: 'chat', language: 'it', definition: 'An online chat.' })
+  test('READ_FAILED omits noindex so transient Redis outages never drop indexed words', async () => {
+    cachedEntry = null
+    readFails = true
+    try {
+      const metadata = await generateMetadata(paramsFor('perfidious'))
+      expect(metadata.robots).toBeUndefined()
+      expect(metadata.alternates?.canonical).toBe('/word/perfidious')
+    } finally {
+      readFails = false
+    }
+  })
+
+  test('unpublishable cached entries (provisional, sourceless, stub) emit noindex and omit JSON-LD', async () => {
+    cachedEntry = entryFor([fixture], false, { researchIncomplete: true })
+    const provisionalMeta = await generateMetadata(paramsFor('perfidious'))
+    expect(provisionalMeta.robots).toEqual({ index: false, follow: true })
+    const provisionalPage = await WordPage(paramsFor('perfidious'))
+    expect(jsonLdFromPage(provisionalPage)).toBeNull()
+
+    cachedEntry = entryFor([etymologyResult({ word: 'stubby', definition: 'short', sources: [] })])
+    const sourcelessMeta = await generateMetadata(paramsFor('stubby'))
+    expect(sourcelessMeta.robots).toEqual({ index: false, follow: true })
+    const sourcelessPage = await WordPage(paramsFor('stubby'))
+    expect(jsonLdFromPage(sourcelessPage)).toBeNull()
+  })
+
+  test('beta channel emits noindex, nofollow on cache hits and read failures while keeping canonicals', async () => {
+    const previous = process.env.NEXT_PUBLIC_APP_CHANNEL
+    process.env.NEXT_PUBLIC_APP_CHANNEL = 'beta'
+    try {
+      cachedEntry = entryFor([fixture])
+      const hit = await generateMetadata(paramsFor('perfidious'))
+      expect(hit.robots).toEqual({ index: false, follow: false })
+      expect(hit.alternates?.canonical).toBe('/word/perfidious')
+
+      cachedEntry = null
+      readFails = true
+      const failed = await generateMetadata(paramsFor('perfidious'))
+      expect(failed.robots).toEqual({ index: false, follow: false })
+    } finally {
+      readFails = false
+      if (previous === undefined) delete process.env.NEXT_PUBLIC_APP_CHANNEL
+      else process.env.NEXT_PUBLIC_APP_CHANNEL = previous
+    }
+  })
+
+  test('searchParams ?history= selects the requested history in metadata description', async () => {
+    const base = publishableResult({
+      word: 'bank',
+      definition: 'A financial institution.',
+      lore: 'Italian banca, the moneylender’s bench.',
+    })
+    const riverHistory = {
+      ...base.histories[0],
+      id: 'history:en:bank:2',
+      label: 'river bank',
+      definition: 'The sloping edge of a river.',
+      lore: 'Old Norse bakki, a ridge or riverbank.',
+    }
+    const multi: EtymologyResult = {
+      ...base,
+      histories: [base.histories[0], riverHistory],
+    }
+    cachedEntry = entryFor([multi])
+
+    const selected = await generateMetadata(
+      paramsFor('bank', undefined, { history: 'history:en:bank:2' })
+    )
+    expect(selected.description).toContain('The sloping edge of a river.')
+    expect(selected.description).toContain('Old Norse bakki')
+    expect(selected.alternates?.canonical).toBe('/word/bank')
+
+    const fallback = await generateMetadata(
+      paramsFor('bank', undefined, { history: 'nonexistent' })
+    )
+    expect(fallback.description).toContain('A financial institution.')
+  })
+
+  test('non-Latin words with verified transliteration include it in title and DefinedTerm alternateName', async () => {
+    const denwa = publishableResult({
+      word: '電話',
+      language: 'ja',
+      transliteration: 'denwa',
+      definition: 'telephone',
+      lore: 'A Meiji-era Japanese wasei-kango coinage combining 電 (electricity) and 話 (speech).',
+      sources: [{ name: 'wiktionary', url: 'https://en.wiktionary.org/wiki/電話', word: '電話' }],
+    })
+    cachedEntry = entryFor([denwa])
+
+    const bare = await generateMetadata(paramsFor(encodeURIComponent('電話')))
+    expect(bare.title).toEqual({ absolute: 'Etymology of 電話 (denwa) — Japanese — EtymEx' })
+    expect(bare.alternates?.canonical).toBe(`/word/${encodeURIComponent('電話')}`)
+
+    const prefixed = await generateMetadata(paramsFor(encodeURIComponent('電話'), 'ja'))
+    expect(prefixed.title).toEqual({ absolute: 'Japanese etymology of 電話 (denwa) — EtymEx' })
+    // Primary language-prefixed route points canonical to the bare URL.
+    expect(prefixed.alternates?.canonical).toBe(`/word/${encodeURIComponent('電話')}`)
+
+    const page = await WordPage(paramsFor(encodeURIComponent('電話')))
+    const jsonLd = jsonLdFromPage(page)
+    const term = jsonLd['@graph'].find(
+      (node: { '@type': string }) => node['@type'] === 'DefinedTerm'
+    )
+    expect(term.name).toBe('電話')
+    expect(term.alternateName).toBe('denwa')
+    expect(term.inLanguage).toBe('ja')
+
+    // Latin-script entries do not append transliteration to the page title.
+    cachedEntry = entryFor([
+      publishableResult({ ...fixture, word: 'cafe', transliteration: 'kafe' }),
+    ])
+    const latin = await generateMetadata(paramsFor('cafe'))
+    expect(latin.title).toEqual({ absolute: 'Etymology of cafe — English — EtymEx' })
+  })
+
+  test('publishable word pages emit DefinedTerm, BreadcrumbList, and WebPage JSON-LD with grounded citations', async () => {
+    cachedEntry = entryFor([fixture])
+    const page = await WordPage(paramsFor('perfidious'))
+    const jsonLd = jsonLdFromPage(page)
+    expect(jsonLd).toBeTruthy()
+    expect(jsonLd['@context']).toBe('https://schema.org')
+
+    const graph = jsonLd['@graph'] as Array<Record<string, unknown>>
+    const term = graph.find((node) => node['@type'] === 'DefinedTerm')
+    expect(term).toMatchObject({
+      '@type': 'DefinedTerm',
+      name: 'perfidious',
+      inLanguage: 'en',
+      inDefinedTermSet: 'https://etymex.com/words',
+      url: 'https://etymex.com/word/perfidious',
+    })
+    expect(term?.alternateName).toBeUndefined()
+
+    const breadcrumbs = graph.find((node) => node['@type'] === 'BreadcrumbList') as {
+      itemListElement: Array<{ '@type': string; position: number; name: string; item: string }>
+    }
+    expect(breadcrumbs.itemListElement).toEqual([
+      { '@type': 'ListItem', position: 1, name: 'Home', item: 'https://etymex.com/' },
+      { '@type': 'ListItem', position: 2, name: 'Words', item: 'https://etymex.com/words' },
+      {
+        '@type': 'ListItem',
+        position: 3,
+        name: 'English',
+        item: 'https://etymex.com/words/english',
+      },
+      {
+        '@type': 'ListItem',
+        position: 4,
+        name: 'perfidious',
+        item: 'https://etymex.com/word/perfidious',
+      },
+    ])
+
+    const webPage = graph.find((node) => node['@type'] === 'WebPage')
+    expect(webPage).toMatchObject({
+      '@type': 'WebPage',
+      url: 'https://etymex.com/word/perfidious',
+      dateModified: TRACED_AT,
+      citation: [
+        'https://www.etymonline.com/word/perfidious',
+        'https://en.wiktionary.org/wiki/perfidious',
+      ],
+    })
+  })
+
+  test('batches one published-target lookup and fetches reverse relationships for EntryView', async () => {
+    publishedBatchCalls.length = 0
+    reverseRelatedCalls.length = 0
+    publishedBatchResult = new Map([
+      ['fidelity', ['en']],
+      ['perfide', ['fr']],
+    ])
+    reverseRelatedResult = [{ word: 'perfidy', language: 'en' }]
+    cachedEntry = entryFor([fixture])
+
+    const page = await WordPage(paramsFor('perfidious'))
+    expect(publishedBatchCalls).toHaveLength(1)
+    expect(publishedBatchCalls[0]).toContain('fidelity')
+    expect(publishedBatchCalls[0]).toContain('confide')
+    expect(publishedBatchCalls[0]).toContain('treacherous')
+    expect(publishedBatchCalls[0]).toContain('perfide')
+    expect(reverseRelatedCalls).toEqual([{ word: 'perfidious', language: 'en' }])
+
+    const entryViewProps = page.props.children[1].props.children.props
+    expect(entryViewProps.publishedTargets).toMatchObject({
+      fidelity: ['en'],
+      perfide: ['fr'],
+      perfidious: ['en'],
+    })
+    expect(entryViewProps.reverseRelated).toEqual([{ word: 'perfidy', language: 'en' }])
+    expect(entryViewProps.languageSummaries).toBe(false)
+  })
+
+  test('merged primary page uses the primary language, enables sibling summaries, and lists every language', async () => {
+    const french = publishableResult({ word: 'chat', language: 'fr', definition: 'A cat.' })
+    const italian = publishableResult({
+      word: 'chat',
+      language: 'it',
+      definition: 'An online chat.',
+    })
     cachedEntry = entryFor([french, italian], true)
     const metadata = await generateMetadata(paramsFor('chat'))
     expect(metadata.title).toEqual({ absolute: 'Etymology of chat — French, Italian — EtymEx' })
@@ -164,6 +436,7 @@ describe('/word/[word] generateMetadata', () => {
       entry: cachedEntry.entry,
       language: 'fr',
       stale: true,
+      languageSummaries: true,
     })
   })
 
@@ -198,43 +471,77 @@ describe('/word/[word] generateMetadata', () => {
     expect(deletedTags).toEqual(['zymurgology'])
   })
 
-  test('secondary language remains self-canonical and names its language in metadata and OG', async () => {
+  test('hybrid canonicals: primary language route points to bare /word/{word}; secondary stays self-canonical', async () => {
     cachedEntry = entryFor([
-      etymologyResult({ word: 'chat' }),
-      etymologyResult({ word: 'chat', language: 'fr', definition: 'A cat.' }),
+      publishableResult({ word: 'chat', language: 'en', definition: 'Informal talk.' }),
+      publishableResult({ word: 'chat', language: 'fr', definition: 'A cat.' }),
     ])
-    const metadata = await generateMetadata(paramsFor('chat', 'fr'))
-    expect(metadata.title).toEqual({ absolute: 'French etymology of chat — EtymEx' })
-    expect(metadata.alternates?.canonical).toBe('/word/fr/chat')
-    expect(metadata.openGraph?.images).toEqual([
+
+    const primaryPrefixed = await generateMetadata(paramsFor('chat', 'en'))
+    expect(primaryPrefixed.alternates?.canonical).toBe('/word/chat')
+    expect(primaryPrefixed.openGraph?.url).toBe('/word/chat')
+    expect(primaryPrefixed.openGraph?.images).toEqual([
       {
-        url: '/og?word=chat&language=fr',
+        url: `/og?word=chat&v=${EXPECTED_VERSION}`,
+        width: 1200,
+        height: 630,
+        alt: 'English etymology of chat',
+      },
+    ])
+    const primaryPage = await WordPage(paramsFor('chat', 'en'))
+    expect(primaryPage.props.children[1].props.children.props.language).toBe('en')
+    expect(primaryPage.props.children[1].props.children.props.languageSummaries).toBe(false)
+
+    const secondary = await generateMetadata(paramsFor('chat', 'fr'))
+    expect(secondary.title).toEqual({ absolute: 'French etymology of chat — EtymEx' })
+    expect(secondary.alternates?.canonical).toBe('/word/fr/chat')
+    expect(secondary.openGraph?.images).toEqual([
+      {
+        url: `/og?word=chat&language=fr&v=${EXPECTED_VERSION}`,
         width: 1200,
         height: 630,
         alt: 'French etymology of chat',
       },
     ])
+    const secondaryPage = await WordPage(paramsFor('chat', 'fr'))
+    const secondaryJsonLd = jsonLdFromPage(secondaryPage)
+    const secondaryTerm = secondaryJsonLd['@graph'].find(
+      (node: { '@type': string }) => node['@type'] === 'DefinedTerm'
+    )
+    expect(secondaryTerm.url).toBe('https://etymex.com/word/fr/chat')
+    expect(secondaryTerm.inLanguage).toBe('fr')
   })
 
-  test('explicit language routes keep their identity when the primary language changes', async () => {
-    const italian = etymologyResult({ word: 'sale', language: 'it', definition: 'Salt.' })
-    const english = etymologyResult({ word: 'sale', language: 'en', definition: 'A transaction.' })
-    for (const results of [[italian], [english, italian]]) {
-      cachedEntry = entryFor(results)
-      const metadata = await generateMetadata(paramsFor('sale', 'it'))
-      expect(metadata.alternates?.canonical).toBe('/word/it/sale')
-      expect(metadata.title).toEqual({ absolute: 'Italian etymology of sale — EtymEx' })
-      const page = await WordPage(paramsFor('sale', 'it'))
-      expect(page.props.children[1].props.children.props.language).toBe('it')
-    }
+  test('explicit language routes adjust canonical when primary order changes without redirecting', async () => {
+    const italian = publishableResult({ word: 'sale', language: 'it', definition: 'Salt.' })
+    const english = publishableResult({
+      word: 'sale',
+      language: 'en',
+      definition: 'A transaction.',
+    })
+
+    cachedEntry = entryFor([italian])
+    const asPrimary = await generateMetadata(paramsFor('sale', 'it'))
+    expect(asPrimary.alternates?.canonical).toBe('/word/sale')
+    expect(asPrimary.title).toEqual({ absolute: 'Italian etymology of sale — EtymEx' })
+    const primaryPage = await WordPage(paramsFor('sale', 'it'))
+    expect(primaryPage.props.children[1].props.children.props.language).toBe('it')
+
+    cachedEntry = entryFor([english, italian])
+    const asSecondary = await generateMetadata(paramsFor('sale', 'it'))
+    expect(asSecondary.alternates?.canonical).toBe('/word/it/sale')
+    expect(asSecondary.title).toEqual({ absolute: 'Italian etymology of sale — EtymEx' })
+    const secondaryPage = await WordPage(paramsFor('sale', 'it'))
+    expect(secondaryPage.props.children[1].props.children.props.language).toBe('it')
+
     cachedEntry = null
-    const metadata = await generateMetadata(paramsFor('chat', 'en'))
-    expect(metadata.alternates?.canonical).toBe('/word/en/chat')
-    expect(metadata.robots).toEqual({ index: false, follow: true })
+    const uncached = await generateMetadata(paramsFor('chat', 'en'))
+    expect(uncached.alternates?.canonical).toBe('/word/en/chat')
+    expect(uncached.robots).toEqual({ index: false, follow: true })
   })
 
   test('missing requested languages retain cached siblings for the noindex trace experience', async () => {
-    cachedEntry = entryFor([etymologyResult({ word: 'chat', language: 'fr' })], true)
+    cachedEntry = entryFor([publishableResult({ word: 'chat', language: 'fr' })], true)
     const metadata = await generateMetadata(paramsFor('chat', 'en'))
     expect(metadata.alternates?.canonical).toBe('/word/en/chat')
     expect(metadata.robots).toEqual({ index: false, follow: true })

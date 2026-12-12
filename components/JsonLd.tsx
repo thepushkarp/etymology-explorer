@@ -1,50 +1,65 @@
 /**
- * JSON-LD Structured Data for Schema.org
+ * Homepage JSON-LD (Schema.org WebSite + WebApplication).
  *
- * Renders WebApplication schema with SearchAction for sitelinks search box.
- * Content is static/hardcoded - no user input, safe for dangerouslySetInnerHTML.
+ * Rendered only by app/page.tsx: word pages and hubs describe themselves.
+ * The payload is static, and serializeJsonLd escapes `<` so it cannot close
+ * its script element. The retired `/?q=` SearchAction is intentionally absent:
+ * legacy query links now redirect to /word/{word}.
  */
-import { SITE_ORIGIN, SITE_SEARCH_URL_TEMPLATE, SITE_SHORT_NAME } from '@/lib/site'
+import { serializeJsonLd } from '@/lib/metadata'
+import { SITE_ORIGIN, SITE_SHORT_NAME } from '@/lib/site'
+
+const DESCRIPTION =
+  'Interactive tool for exploring word origins, etymological trees, and linguistic connections'
+
+const AUTHOR = {
+  '@type': 'Person',
+  name: 'Pushkar Patel',
+  url: 'https://thepushkarp.com',
+} as const
+
+export function homeStructuredData() {
+  const websiteId = `${SITE_ORIGIN}/#website`
+  return {
+    '@context': 'https://schema.org',
+    '@graph': [
+      {
+        '@type': 'WebSite',
+        '@id': websiteId,
+        name: SITE_SHORT_NAME,
+        alternateName: 'Etymology Explorer',
+        url: SITE_ORIGIN,
+        description: DESCRIPTION,
+        inLanguage: 'en',
+        author: AUTHOR,
+      },
+      {
+        '@type': 'WebApplication',
+        '@id': `${SITE_ORIGIN}/#app`,
+        name: SITE_SHORT_NAME,
+        alternateName: 'Etymology Explorer',
+        description: DESCRIPTION,
+        url: SITE_ORIGIN,
+        applicationCategory: 'ReferenceApplication',
+        operatingSystem: 'Any',
+        offers: {
+          '@type': 'Offer',
+          price: '0',
+          priceCurrency: 'USD',
+        },
+        author: AUTHOR,
+        inLanguage: 'en',
+        isPartOf: { '@id': websiteId },
+      },
+    ],
+  }
+}
 
 export function JsonLd() {
-  const schema = {
-    '@context': 'https://schema.org',
-    '@type': 'WebApplication',
-    name: SITE_SHORT_NAME,
-    description:
-      'Interactive tool for exploring word origins, etymological trees, and linguistic connections',
-    url: SITE_ORIGIN,
-    applicationCategory: 'WebApplication',
-    operatingSystem: 'Any',
-    offers: {
-      '@type': 'Offer',
-      price: '0',
-      priceCurrency: 'USD',
-    },
-    author: {
-      '@type': 'Person',
-      name: 'Pushkar Patel',
-      url: 'https://thepushkarp.com',
-    },
-    inLanguage: 'en',
-    potentialAction: {
-      '@type': 'SearchAction',
-      target: {
-        '@type': 'EntryPoint',
-        urlTemplate: SITE_SEARCH_URL_TEMPLATE,
-      },
-      'query-input': 'required name=search_term_string',
-    },
-  }
-
-  // Safe: schema is static/hardcoded, not user input
-  // XSS sanitization: replace < with unicode equivalent per Next.js docs
   return (
     <script
       type="application/ld+json"
-      dangerouslySetInnerHTML={{
-        __html: JSON.stringify(schema).replace(/</g, '\\u003c'),
-      }}
+      dangerouslySetInnerHTML={{ __html: serializeJsonLd(homeStructuredData()) }}
     />
   )
 }

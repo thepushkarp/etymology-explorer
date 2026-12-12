@@ -8,6 +8,21 @@ plain-text bullet under a `###` group. `Unreleased` appears only in beta builds.
 
 ## [Unreleased]
 
+### Added
+
+- Add language hub pages under /words for each supported language, a Methodology page, a readable lineage summary and traced date on word pages, reverse-lineage links to words that trace back to a form, and sibling-language summaries on multilingual entries.
+- Add structured data for word pages, language hubs, and the homepage, with verified transliterations in non-Latin word titles and grounded source citations.
+
+### Changed
+
+- Serve featured traced words immediately on the homepage with direct word links and a browse link to the word index, while keeping discovery pages strictly cache-only.
+- Align word page canonicals, sitemaps, and internal links across primary and secondary languages, mark untraced link targets as nofollow, and enable evidence-backed links on non-English entries.
+- Keep saved word entries durable without a one-year expiry and index published words at write time instead of capping corpus discovery to a 1,000-word scan.
+
+### Fixed
+
+- Avoid marking known word pages as noindex during transient cache read errors, and keep beta builds noindex while preserving production canonicals.
+
 ## [0.2.8] - 2026-12-10
 
 ### Fixed

@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { EtymologyCard } from './EtymologyCard'
+import { PublishedTargetsProvider } from './PublishedTargets'
 import { FormText } from './etymology-card/StoryText'
 import type { EtymologyEntry } from '@/lib/types'
 
@@ -231,5 +232,73 @@ describe('EtymologyCard', () => {
     expect(markup).toContain('id="entry-ancestry"')
     expect(markup).toContain('id="entry-story"')
     expect(markup).toContain('id="entry-examples"')
+  })
+
+  test('shows a quiet UTC traced date for saved entries and omits it while streaming', () => {
+    const saved = renderToStaticMarkup(
+      <EtymologyCard result={result('en')} tracedAt="2026-11-10T00:00:00.000Z" />
+    )
+    expect(saved).toContain('Traced ')
+    expect(saved).toContain('<time dateTime="2026-11-10T00:00:00.000Z">November 10, 2026</time>')
+
+    const streaming = renderToStaticMarkup(
+      <EtymologyCard result={result('en')} tracedAt="2026-11-10T00:00:00.000Z" pending />
+    )
+    expect(streaming).not.toContain('Traced ')
+  })
+
+  test('gates related and kin links on published targets and enables evidence-backed non-English links', () => {
+    const english = {
+      ...result('en'),
+      roots: [
+        {
+          root: 'fides',
+          origin: 'Latin',
+          meaning: 'faith',
+          relatedWords: ['fidelity', 'untracedkin'],
+        },
+      ],
+      suggestions: { synonyms: ['trust', 'untracedsyn'] },
+    }
+    const enHtml = renderToStaticMarkup(
+      <PublishedTargetsProvider targets={{ fidelity: ['en'], trust: ['fr', 'en'] }}>
+        <EtymologyCard result={english} />
+      </PublishedTargetsProvider>
+    )
+    // Published primary English kin links bare without nofollow.
+    expect(enHtml).toMatch(/<a[^>]*href="\/word\/fidelity"[^>]*>fidelity<\/a>/)
+    expect(enHtml).not.toMatch(/<a[^>]*href="\/word\/fidelity"[^>]*rel="nofollow"/)
+    // Published secondary English suggestion links to /word/en/trust without nofollow.
+    expect(enHtml).toMatch(/<a[^>]*href="\/word\/en\/trust"[^>]*>trust<\/a>/)
+    expect(enHtml).not.toMatch(/<a[^>]*href="\/word\/en\/trust"[^>]*rel="nofollow"/)
+    // Untraced English targets remain clickable with rel="nofollow".
+    expect(enHtml).toMatch(/<a[^>]*rel="nofollow"[^>]*href="\/word\/untracedkin"/)
+    expect(enHtml).toMatch(/<a[^>]*rel="nofollow"[^>]*href="\/word\/untracedsyn"/)
+
+    // Non-English entry links only targets corroborated in that language.
+    const italian = {
+      ...result('it'),
+      roots: [
+        {
+          root: 'fides',
+          origin: 'Latin',
+          meaning: 'faith',
+          relatedWords: ['fedele', 'fidelity'],
+        },
+      ],
+      suggestions: { synonyms: ['fiducia', 'unverified'] },
+    }
+    const itHtml = renderToStaticMarkup(
+      <PublishedTargetsProvider
+        targets={{ fedele: ['it'], fiducia: ['en', 'it'], fidelity: ['en'] }}
+      >
+        <EtymologyCard result={italian} />
+      </PublishedTargetsProvider>
+    )
+    expect(itHtml).toMatch(/<a[^>]*href="\/word\/fedele"[^>]*>fedele<\/a>/)
+    expect(itHtml).toMatch(/<a[^>]*href="\/word\/it\/fiducia"[^>]*>fiducia<\/a>/)
+    expect(itHtml).not.toContain('href="/word/fidelity"')
+    expect(itHtml).not.toContain('href="/word/it/fidelity"')
+    expect(itHtml).not.toContain('unverified')
   })
 })
