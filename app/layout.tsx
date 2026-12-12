@@ -2,7 +2,7 @@ import type { Metadata } from 'next'
 import localFont from 'next/font/local'
 import { Analytics } from '@vercel/analytics/next'
 import { SpeedInsights } from '@vercel/speed-insights/next'
-import { JsonLd } from '@/components/JsonLd'
+import { BETA_ROBOTS, isBetaChannel } from '@/lib/channelRobots'
 import { SITE_SHORT_NAME, SITE_ORIGIN } from '@/lib/site'
 import './globals.css'
 
@@ -70,10 +70,8 @@ export const metadata: Metadata = {
   icons: {
     icon: '/favicon.svg',
   },
-  robots: {
-    index: true,
-    follow: true,
-  },
+  // Beta builds must never be indexed; canonicals still resolve to SITE_ORIGIN.
+  robots: isBetaChannel() ? BETA_ROBOTS : { index: true, follow: true },
   alternates: {
     canonical: '/',
   },
@@ -120,7 +118,6 @@ export default function RootLayout({
         />
       </head>
       <body className="flex min-h-screen flex-col" suppressHydrationWarning>
-        <JsonLd />
         {children}
         <Analytics />
         <SpeedInsights />
