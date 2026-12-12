@@ -8,6 +8,7 @@ import {
 } from '@/lib/languages'
 import { getCachedSpellingEntry } from '@/lib/cache'
 import { checkRateLimits, type LimiterName } from '@/lib/rateLimit'
+import { SITE_HOST } from '@/lib/site'
 import { canonicalizeWord, isValidWord } from '@/lib/validation'
 
 // Proxy enforces coarse per-IP caps across API routes. Strict etymology caps
@@ -16,6 +17,40 @@ import { canonicalizeWord, isValidWord } from '@/lib/validation'
 function limitersFor(pathname: string): LimiterName[] {
   if (pathname === '/api/pronunciation') return ['pronunciation']
   return ['general']
+}
+
+function normalizeHost(raw: string | null | undefined): string {
+  if (!raw) return ''
+  const first = raw.split(',')[0]?.trim().toLowerCase() ?? ''
+  if (!first) return ''
+  if (first.startsWith('[')) {
+    const end = first.indexOf(']')
+    return end > 0 ? first.slice(1, end) : first
+  }
+  return first.replace(/:\d+$/, '')
+}
+
+function requestHost(request: Request): string {
+  const headerHost =
+    normalizeHost(request.headers.get('x-forwarded-host')) ||
+    normalizeHost(request.headers.get('host'))
+  if (headerHost) return headerHost
+  try {
+    return normalizeHost(new URL(request.url).hostname)
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * True for beta builds (`NEXT_PUBLIC_APP_CHANNEL === 'beta'`) and any
+ * non-production host (such as `beta.etymex.com` or `*.vercel.app` previews),
+ * excluding canonical production (`etymex.com`) and local dev (`localhost` / `127.0.0.1`).
+ */
+export function isNonProductionRequest(request: Request): boolean {
+  if (process.env.NEXT_PUBLIC_APP_CHANNEL === 'beta') return true
+  const host = requestHost(request)
+  return host !== '' && host !== SITE_HOST && host !== 'localhost' && host !== '127.0.0.1'
 }
 
 /** Legacy /?q=word deep links (and the JSON-LD SearchAction) → canonical word page. */
@@ -94,10 +129,15 @@ function buildCspHeader(): string {
 
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl
+  const nonProduction = isNonProductionRequest(request)
+  const applyNonProdRobots = (response: NextResponse) => {
+    if (nonProduction) response.headers.set('X-Robots-Tag', 'noindex, nofollow')
+    return response
+  }
 
   const redirectPath = request.method === 'GET' ? legacySearchRedirect(request.nextUrl) : null
   if (redirectPath) {
-    return NextResponse.redirect(new URL(redirectPath, request.nextUrl), 308)
+    return applyNonProdRobots(NextResponse.redirect(new URL(redirectPath, request.nextUrl), 308))
   }
 
   if (request.method === 'GET' || request.method === 'HEAD') {
@@ -107,7 +147,7 @@ export async function proxy(request: NextRequest) {
         status: 404,
         headers: {
           'Content-Type': 'text/plain; charset=utf-8',
-          'X-Robots-Tag': 'noindex',
+          'X-Robots-Tag': nonProduction ? 'noindex, nofollow' : 'noindex',
         },
       })
       notFound.headers.set('Content-Security-Policy', buildCspHeader())
@@ -127,7 +167,7 @@ export async function proxy(request: NextRequest) {
         destination.search = request.nextUrl.search
         const response = NextResponse.redirect(destination, 307)
         response.headers.set('Cache-Control', 'private, no-store')
-        return response
+        return applyNonProdRobots(response)
       }
     }
   }
@@ -140,9 +180,11 @@ export async function proxy(request: NextRequest) {
   ) {
     const blocked = await checkRateLimits(request, limitersFor(pathname))
     if (blocked) {
-      return NextResponse.json(
-        { success: false, error: 'Too many requests. Please slow down.' },
-        { status: 429, headers: { 'Retry-After': String(blocked.retryAfter) } }
+      return applyNonProdRobots(
+        NextResponse.json(
+          { success: false, error: 'Too many requests. Please slow down.' },
+          { status: 429, headers: { 'Retry-After': String(blocked.retryAfter) } }
+        )
       )
     }
   }
@@ -150,12 +192,14 @@ export async function proxy(request: NextRequest) {
   const response = NextResponse.next()
   response.headers.set('Content-Security-Policy', buildCspHeader())
 
-  return response
+  return applyNonProdRobots(response)
 }
 
 export const config = {
-  // All pages and API routes; skip Next internals and static assets.
+  // All pages, API routes, and discovery files (/sitemap.xml, /llms.txt,
+  // /robots.txt) so beta/preview hosts receive X-Robots-Tag; skip Next
+  // internals and binary/static assets.
   matcher: [
-    '/((?!_next/static|_next/image|favicon\\.ico|favicon\\.svg|fonts/|.*\\.(?:png|jpg|jpeg|gif|webp|svg|ico|txt|xml|json|woff2?)$).*)',
+    '/((?!_next/static|_next/image|favicon\\.ico|favicon\\.svg|fonts/|.*\\.(?:png|jpg|jpeg|gif|webp|svg|ico|json|woff2?)$).*)',
   ],
 }
