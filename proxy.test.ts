@@ -1,6 +1,6 @@
 import { describe, expect, spyOn, test } from 'bun:test'
 import { NextRequest } from 'next/server'
-import { legacySearchRedirect, parseWordRoute, proxy } from './proxy'
+import { isNonProductionRequest, legacySearchRedirect, parseWordRoute, proxy } from './proxy'
 import * as entryCache from './lib/cache'
 import { etymologyResult } from './lib/testSupport/etymologyResult'
 
@@ -50,6 +50,84 @@ test('known spelling pages redirect GET and HEAD without caching mutable identit
   } finally {
     lookup.mockRestore()
   }
+})
+
+describe('beta and preview noindex protection', () => {
+  test('omits X-Robots-Tag on production etymex.com and local dev hosts', async () => {
+    const previousChannel = process.env.NEXT_PUBLIC_APP_CHANNEL
+    delete process.env.NEXT_PUBLIC_APP_CHANNEL
+    try {
+      for (const url of [
+        'https://etymex.com/',
+        'https://etymex.com/word/chat',
+        'https://etymex.com/og?word=chat',
+        'https://etymex.com/sitemap.xml',
+        'https://etymex.com/llms.txt',
+        'http://localhost:3000/word/chat',
+        'http://127.0.0.1:3000/word/chat',
+      ]) {
+        const response = await proxy(new NextRequest(url))
+        expect(response.headers.get('x-robots-tag')).toBeNull()
+      }
+
+      const withPort = await proxy(
+        new NextRequest('https://etymex.com/word/chat', { headers: { host: 'etymex.com:443' } })
+      )
+      expect(withPort.headers.get('x-robots-tag')).toBeNull()
+    } finally {
+      if (previousChannel === undefined) delete process.env.NEXT_PUBLIC_APP_CHANNEL
+      else process.env.NEXT_PUBLIC_APP_CHANNEL = previousChannel
+    }
+  })
+
+  test('attaches X-Robots-Tag: noindex, nofollow on beta.etymex.com and preview hosts for all surfaces', async () => {
+    const previousChannel = process.env.NEXT_PUBLIC_APP_CHANNEL
+    delete process.env.NEXT_PUBLIC_APP_CHANNEL
+    try {
+      const hosts = [
+        'https://beta.etymex.com',
+        'https://etymex-git-feat-seo.vercel.app',
+        'https://www.etymex.com',
+      ]
+      const paths = ['/', '/word/chat', '/og?word=chat', '/sitemap.xml', '/llms.txt']
+
+      for (const origin of hosts) {
+        for (const path of paths) {
+          const response = await proxy(new NextRequest(`${origin}${path}`))
+          expect(response.headers.get('x-robots-tag')).toBe('noindex, nofollow')
+        }
+      }
+
+      const viaHeader = await proxy(
+        new NextRequest('https://etymex.com/word/chat', {
+          headers: { 'x-forwarded-host': 'beta.etymex.com:443' },
+        })
+      )
+      expect(viaHeader.headers.get('x-robots-tag')).toBe('noindex, nofollow')
+    } finally {
+      if (previousChannel === undefined) delete process.env.NEXT_PUBLIC_APP_CHANNEL
+      else process.env.NEXT_PUBLIC_APP_CHANNEL = previousChannel
+    }
+  })
+
+  test('attaches X-Robots-Tag: noindex, nofollow whenever NEXT_PUBLIC_APP_CHANNEL is beta', async () => {
+    const previousChannel = process.env.NEXT_PUBLIC_APP_CHANNEL
+    process.env.NEXT_PUBLIC_APP_CHANNEL = 'beta'
+    try {
+      expect(isNonProductionRequest(new NextRequest('https://etymex.com/'))).toBe(true)
+      expect(isNonProductionRequest(new NextRequest('http://localhost:3000/'))).toBe(true)
+
+      const response = await proxy(new NextRequest('https://etymex.com/word/chat'))
+      expect(response.headers.get('x-robots-tag')).toBe('noindex, nofollow')
+
+      const notFound = await proxy(new NextRequest('https://etymex.com/word/bad!!word'))
+      expect(notFound.status).toBe(404)
+      expect(notFound.headers.get('x-robots-tag')).toBe('noindex, nofollow')
+    } finally {
+      if (previousChannel === undefined) delete process.env.NEXT_PUBLIC_APP_CHANNEL
+      else process.env.NEXT_PUBLIC_APP_CHANNEL = previousChannel
+    }
+  })
 })
 
 describe('malformed /word route 404 hygiene', () => {
