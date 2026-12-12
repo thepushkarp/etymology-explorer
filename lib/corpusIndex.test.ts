@@ -156,26 +156,42 @@ function createCorpusRedis() {
         if (strings.get(keys[0]) !== String(args[0])) return 0
         return strings.delete(keys[0]) ? 1 : 0
       }
+      // Atomic batch read of (durable, durrev)
+      if (script.includes('out[#out + 1]')) {
+        const durrevKey = keys[0]
+        const out: unknown[] = []
+        for (let i = 1; i < keys.length; i++) {
+          const word = String(args[i - 1])
+          const rawVal = strings.get(keys[i])
+          const rawRev = hashes.get(durrevKey)?.get(word)
+          out.push(rawVal !== undefined ? decode(rawVal) : null)
+          out.push(rawRev !== undefined ? decode(rawRev) : null)
+        }
+        return out
+      }
       // Atomic index write
       if (script.includes("redis.call('ZADD', wordsKey")) {
-        const [wordsKey, metaKey, revSrcKey, durableKey, dirtyKey] = keys
+        const [wordsKey, metaKey, revSrcKey, durableKey, dirtyKey, durrevKey] = keys
         const word = String(args[0])
         const score = Number(args[1])
         const metaJson = String(args[2])
         const requireDurable = String(args[3]) === '1'
         const preserveNewer = String(args[4]) === '1'
-        const allMembers = JSON.parse(String(args[5])) as string[]
-        const reverseEntries = JSON.parse(String(args[6])) as Array<[string, string[]]>
-        const revKeysJson = String(args[7])
+        const expectedRev = String(args[5])
+        const allMembers = JSON.parse(String(args[6])) as string[]
+        const reverseEntries = JSON.parse(String(args[7])) as Array<[string, string[]]>
+        const revKeysJson = String(args[8])
         if (requireDurable && !strings.has(durableKey)) {
-          sets.get(dirtyKey)?.delete(word)
-          if (sets.get(dirtyKey)?.size === 0) sets.delete(dirtyKey)
           return 0
+        }
+        const currentRev = hashes.get(durrevKey)?.get(word) ?? null
+        if (expectedRev !== '') {
+          if (currentRev !== expectedRev) return 0
+        } else if (requireDurable) {
+          if (currentRev !== null) return 0
         }
         const existingScore = zsets.get(wordsKey)?.get(word)
         if (preserveNewer && existingScore !== undefined && existingScore > score) {
-          sets.get(dirtyKey)?.delete(word)
-          if (sets.get(dirtyKey)?.size === 0) sets.delete(dirtyKey)
           return 0
         }
         const prevRaw = strings.get(revSrcKey)
@@ -217,11 +233,19 @@ function createCorpusRedis() {
       }
       // Atomic index removal
       if (script.includes("redis.call('ZREM', wordsKey")) {
-        const [wordsKey, metaKey, revSrcKey, dirtyKey, durableKey] = keys
+        const [wordsKey, metaKey, revSrcKey, dirtyKey, durableKey, durrevKey] = keys
         const word = String(args[0])
         const allMembers = JSON.parse(String(args[1])) as string[]
         const requireAbsent = String(args[2]) === '1'
+        const expectedRev = String(args[3])
+        const requireUnrevisioned = String(args[4]) === '1'
         if (requireAbsent && strings.has(durableKey)) return 0
+        const currentRev = hashes.get(durrevKey)?.get(word) ?? null
+        if (expectedRev !== '') {
+          if (currentRev !== expectedRev) return 0
+        } else if (requireUnrevisioned) {
+          if (currentRev !== null) return 0
+        }
         const prevRaw = strings.get(revSrcKey)
         if (prevRaw) {
           try {
@@ -348,6 +372,7 @@ const {
   CORPUS_BACKFILL_LOCK_KEY,
   CORPUS_BACKFILL_MARKER_KEY,
   CORPUS_DIRTY_KEY,
+  CORPUS_DURREV_KEY,
   CORPUS_META_KEY,
   CORPUS_WORDS_KEY,
   MAX_REVERSE_KEYS_PER_ENTRY,
@@ -775,6 +800,46 @@ describe('corpus reads', () => {
     const corpus = await getPublishedCorpus()
     expect(corpus.map(({ word }) => word)).toEqual(['missed'])
     expect(redis.sets.has(CORPUS_DIRTY_KEY)).toBe(false)
+  })
+
+  test('stale backfill snapshot cannot overwrite or clear dirty marker of a newer durable revision whose index write failed', async () => {
+    const older = entry('nice', [result('nice', 'en', { lore: 'Stale lore from entry A.' })], {
+      tracedAt: '2026-12-01T00:00:00.000Z',
+    })
+    const newer = entry('nice', [result('nice', 'en', { lore: 'Fresh lore from entry B.' })], {
+      tracedAt: '2026-12-05T00:00:00.000Z',
+    })
+    redis.strings.set('entry:v1:nice', JSON.stringify(older))
+
+    // Interleave a live write of entry B (whose index write failed, leaving it in dirty
+    // with durrev = rev-B and NO entry in corpus:v1:words) AFTER backfill read entry A,
+    // right before backfill submits A to ATOMIC_INDEX_WRITE_SCRIPT.
+    const originalEval = redis.eval
+    let injectedNewer = false
+    redis.eval = async (script: string, keys: string[], args: (string | number)[]) => {
+      if (!injectedNewer && script.includes("redis.call('ZADD', wordsKey") && args[0] === 'nice') {
+        injectedNewer = true
+        redis.strings.set('entry:v1:nice', JSON.stringify(newer))
+        await redis.hset(CORPUS_DURREV_KEY, { nice: 'rev-B' })
+        await redis.sadd(CORPUS_DIRTY_KEY, 'nice')
+      }
+      return originalEval(script, keys, args)
+    }
+
+    // Backfill rejects stale A (leaving dirty intact), then getPublishedCorpus reconciles dirty B!
+    const corpus = await getPublishedCorpus()
+    expect(injectedNewer).toBe(true)
+    expect(corpus).toHaveLength(1)
+    expect(corpus[0].lastmod).toBe('2026-12-05T00:00:00.000Z')
+    expect(corpus[0].summary).toContain('Fresh lore from entry B')
+    expect(redis.sets.has(CORPUS_DIRTY_KEY)).toBe(false)
+
+    // A stale unpublishable snapshot (rev-old) cannot remove a newer publishable revision (rev-B).
+    await recordPublishedEntry(entry('nice', [result('nice', 'en', { sources: [] })]), {
+      requireDurable: true,
+      expectedRev: 'rev-old',
+    })
+    expect(redis.zsets.get(CORPUS_WORDS_KEY)?.has('nice')).toBe(true)
   })
 
   test('rethrows Redis failures so cached snapshots survive, and is empty without Redis', async () => {

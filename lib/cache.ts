@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { revalidateTag } from 'next/cache'
 import { after } from 'next/server'
 import type { EntrySpelling, EtymologyResult, ScriptTarget, WordEntry } from './types'
@@ -19,6 +19,8 @@ import { normalizeScriptTargets } from './scriptTargets'
 import { isValidWord } from './validation'
 import { pronunciationKey } from './pronunciation'
 import {
+  CORPUS_DIRTY_KEY,
+  CORPUS_DURREV_KEY,
   CORPUS_SNAPSHOT_TAG,
   markCorpusWordDirty,
   recordPublishedEntry,
@@ -32,16 +34,40 @@ function jitterTTL(ttl: number): number {
 
 export const ENTRY_PREFIX = 'entry:v1:'
 export const ENTRY_SCAN_PATTERN = `${ENTRY_PREFIX}*`
-/** Short-TTL tombstone written before withdrawal deletion so in-flight legacy reads cannot resurrect a withdrawn entry. */
+/** Persistent tombstone written atomically on withdrawal and cleared atomically only by an explicit live cacheEntry(). */
 export const WITHDRAWN_TOMBSTONE_PREFIX = 'entry:withdrawn:v1:'
-const WITHDRAWN_TOMBSTONE_TTL_SECONDS = 120
+
+// Atomically write a durable entry, clear any withdrawal tombstone, advance the
+// durable revision token, and mark the word dirty for index reconciliation.
+const WRITE_DURABLE_ENTRY_SCRIPT = `
+redis.call('SET', KEYS[1], ARGV[1])
+redis.call('DEL', KEYS[2])
+redis.call('HSET', KEYS[3], ARGV[2], ARGV[3])
+redis.call('SADD', KEYS[4], ARGV[2])
+return 1
+`
+
+// Atomically persist a withdrawal tombstone, delete durable + legacy keys,
+// clear the durable revision token, and mark the word dirty for index removal.
+const WITHDRAW_DURABLE_ENTRY_SCRIPT = `
+redis.call('SET', KEYS[1], '1')
+for i = 4, #KEYS do
+  redis.call('DEL', KEYS[i])
+end
+redis.call('HDEL', KEYS[2], ARGV[1])
+redis.call('SADD', KEYS[3], ARGV[1])
+return 1
+`
+
 // Atomically persist a legacy migration only when neither a durable entry nor
-// a withdrawal tombstone exists.
+// a withdrawal tombstone exists, recording its durable revision and dirty mark.
 const MIGRATE_LEGACY_ENTRY_SCRIPT = `
 if redis.call('EXISTS', KEYS[1]) == 1 or redis.call('EXISTS', KEYS[2]) == 1 then
   return 0
 end
 redis.call('SET', KEYS[1], ARGV[1])
+redis.call('HSET', KEYS[3], ARGV[2], ARGV[3])
+redis.call('SADD', KEYS[4], ARGV[2])
 return 1
 `
 // Legacy prefixes remain readable until their original TTLs have elapsed.
@@ -587,11 +613,12 @@ export async function getCachedEntry(
       // tombstone exists, so an in-flight legacy read can never resurrect a
       // concurrently withdrawn word or overwrite a competing live trace.
       const durableKey = `${ENTRY_PREFIX}${normalized}`
+      const rev = randomUUID()
       if (typeof redis.eval === 'function') {
         const migrated = await redis.eval(
           MIGRATE_LEGACY_ENTRY_SCRIPT,
-          [durableKey, tombstoneKey],
-          [JSON.stringify(entry)]
+          [durableKey, tombstoneKey, CORPUS_DURREV_KEY, CORPUS_DIRTY_KEY],
+          [JSON.stringify(entry), normalized, rev]
         )
         if (Number(migrated) !== 1) {
           return getCachedEntry(normalized, { ...options, durableOnly: true })
@@ -601,12 +628,14 @@ export async function getCachedEntry(
         const stored = await redis.set(durableKey, entry, { nx: true })
         if (stored === null) return getCachedEntry(normalized, { ...options, durableOnly: true })
       }
-      await recordPublishedEntry(entry, { requireDurable: true, preserveNewer: true }).catch(
-        async (error) => {
-          console.error('[Cache] Corpus index write failed:', safeError(error))
-          await markCorpusWordDirty(normalized).catch(() => undefined)
-        }
-      )
+      await recordPublishedEntry(entry, {
+        requireDurable: true,
+        preserveNewer: true,
+        expectedRev: rev,
+      }).catch(async (error) => {
+        console.error('[Cache] Corpus index write failed:', safeError(error))
+        await markCorpusWordDirty(normalized).catch(() => undefined)
+      })
     } catch (error) {
       console.error('[Cache] Legacy migration write error:', safeError(error))
     }
@@ -630,11 +659,14 @@ export async function cacheEntry(
   const stored =
     options?.incomplete === undefined ? entry : { ...entry, incomplete: options.incomplete }
   const revalidationWords = new Set([normalized])
+  const rev = randomUUID()
+  const durableKey = `${ENTRY_PREFIX}${normalized}`
+  const tombstoneKey = `${WITHDRAWN_TOMBSTONE_PREFIX}${normalized}`
   try {
     const previousSpellings =
       options?.previousSpellings !== undefined
         ? options.previousSpellings
-        : (await redis.get<WordEntry>(`${ENTRY_PREFIX}${normalized}`))?.spellings
+        : (await redis.get<WordEntry>(durableKey))?.spellings
     for (const spelling of [
       ...(Array.isArray(previousSpellings) ? previousSpellings : []),
       ...(stored.spellings ?? []),
@@ -644,17 +676,30 @@ export async function cacheEntry(
     }
     // Durable entries never expire; staleness (pipelineRevision, entryFreshDays)
     // only schedules retraces, and withdrawPublishedEntry() removes a word.
-    await redis.set(`${ENTRY_PREFIX}${normalized}`, stored)
-    // An explicit new live trace intentionally republishes a previously withdrawn word.
-    await redis.del(`${WITHDRAWN_TOMBSTONE_PREFIX}${normalized}`).catch(() => undefined)
+    // Write entry, clear any withdrawal tombstone, advance durrev, and mark
+    // dirty atomically so overlapping withdrawals or failed index writes can
+    // never desynchronize durable state and index state.
+    if (typeof redis.eval === 'function') {
+      await redis.eval(
+        WRITE_DURABLE_ENTRY_SCRIPT,
+        [durableKey, tombstoneKey, CORPUS_DURREV_KEY, CORPUS_DIRTY_KEY],
+        [JSON.stringify(stored), normalized, rev]
+      )
+    } else {
+      await redis.set(durableKey, stored)
+      await redis.del(tombstoneKey).catch(() => undefined)
+    }
   } catch (error) {
     throw new Error(`Could not store entry "${normalized}": ${safeError(error)}`)
   }
 
   // The corpus index is derived data: a failed index write must never fail
-  // the durable write; mark the word dirty so the next corpus read reconciles it.
+  // the durable write; the word is already in corpus:v1:dirty for reconciliation.
   try {
-    await recordPublishedEntry(stored, { requireDurable: true, preserveNewer: true })
+    await recordPublishedEntry(stored, {
+      requireDurable: true,
+      expectedRev: rev,
+    })
   } catch (error) {
     console.error('[Cache] Corpus index write failed:', safeError(error))
     await markCorpusWordDirty(normalized).catch(() => undefined)
@@ -681,18 +726,30 @@ export async function withdrawPublishedEntry(word: string): Promise<void> {
   const redis = getRedis()
   const normalized = canonicalizeWord(word)
   if (!redis) throw new Error(`Could not withdraw entry "${normalized}": Redis is not configured`)
+  const durableKey = `${ENTRY_PREFIX}${normalized}`
+  const tombstoneKey = `${WITHDRAWN_TOMBSTONE_PREFIX}${normalized}`
+  const legacyKeys = legacyEntryKeys(normalized)
   try {
-    // Set tombstone BEFORE deleting keys so any in-flight legacy read cannot
-    // resurrect the entry via atomic migration after deletion.
-    await redis.set(`${WITHDRAWN_TOMBSTONE_PREFIX}${normalized}`, '1', {
-      ex: WITHDRAWN_TOMBSTONE_TTL_SECONDS,
-    })
-    await redis.del(`${ENTRY_PREFIX}${normalized}`, ...legacyEntryKeys(normalized))
+    // Atomically set persistent tombstone, delete durable + legacy keys, clear
+    // durrev, and mark dirty so neither delayed legacy migrations nor overlapping
+    // live traces can corrupt publication state.
+    if (typeof redis.eval === 'function') {
+      await redis.eval(
+        WITHDRAW_DURABLE_ENTRY_SCRIPT,
+        [tombstoneKey, CORPUS_DURREV_KEY, CORPUS_DIRTY_KEY, durableKey, ...legacyKeys],
+        [normalized]
+      )
+    } else {
+      await redis.set(tombstoneKey, '1')
+      await redis.del(durableKey, ...legacyKeys)
+    }
   } catch (error) {
     throw new Error(`Could not withdraw entry "${normalized}": ${safeError(error)}`)
   }
   try {
-    await removePublishedEntry(normalized)
+    // Only remove from corpus if the durable key is still absent, so a delayed
+    // withdrawal never strips a word that was republished in the meantime.
+    await removePublishedEntry(normalized, { requireAbsent: true })
   } catch (error) {
     await markCorpusWordDirty(normalized).catch(() => undefined)
     throw new Error(`Could not withdraw entry "${normalized}": ${safeError(error)}`)

@@ -48,7 +48,8 @@ const {
   WITHDRAWN_TOMBSTONE_PREFIX,
   withdrawPublishedEntry,
 } = await import('./cache')
-const { CORPUS_DIRTY_KEY, CORPUS_META_KEY, CORPUS_WORDS_KEY } = await import('./corpusIndex')
+const { CORPUS_DIRTY_KEY, CORPUS_DURREV_KEY, CORPUS_META_KEY, CORPUS_WORDS_KEY } =
+  await import('./corpusIndex')
 
 const RESULT = etymologyResult({ word: 'nice', definition: 'Pleasant.', lore: 'An old story.' })
 function entry(result: EtymologyResult = RESULT, fields: Partial<WordEntry> = {}): WordEntry {
@@ -241,12 +242,10 @@ describe('durable entries', () => {
     expect(revalidateTagMock).toHaveBeenLastCalledWith('etymology-word:nice', { expire: 0 })
   })
 
-  test('explicit withdrawal sets tombstone, deletes durable and legacy keys, leaves the index, and always revalidates', async () => {
+  test('explicit withdrawal sets persistent tombstone, deletes durable and legacy keys, leaves the index, and always revalidates', async () => {
     currentRedis = fakeRedis()
     await withdrawPublishedEntry(' NiCe ')
-    expect(currentRedis.set).toHaveBeenCalledWith(`${WITHDRAWN_TOMBSTONE_PREFIX}nice`, '1', {
-      ex: 120,
-    })
+    expect(currentRedis.set).toHaveBeenCalledWith(`${WITHDRAWN_TOMBSTONE_PREFIX}nice`, '1')
     expect(currentRedis.del).toHaveBeenCalledWith(
       'entry:v1:nice',
       'etymology:v2.7:nice',
@@ -288,44 +287,141 @@ describe('durable entries', () => {
     expect(store.has('entry:v1:nice')).toBe(false)
     expect(store.has(`${WITHDRAWN_TOMBSTONE_PREFIX}nice`)).toBe(true)
 
-    // Reproduces #36 Blocker 3: an in-flight legacy read that loaded legacy keys BEFORE
-    // withdrawal must not resurrect the entry when its atomic Lua migration executes AFTER
-    // withdrawal sets the tombstone and deletes all keys.
-    const raceStore = new Map<string, unknown>([['etymology:v2.7:nice', RESULT]])
+    // Atomic Lua store verifying:
+    // (a) #43 Blocker 3: atomic withdrawal tombstone + deletion prevents an in-flight legacy read
+    //     from resurrecting a withdrawn entry even when interleaved with live publication;
+    // (b) #43 Blocker 1: a delayed withdrawal's removePublishedEntry({ requireAbsent: true })
+    //     never strips a word that was republished in the meantime.
+    const strings = new Map<string, unknown>([['etymology:v2.7:nice', RESULT]])
+    const hashes = new Map<string, Map<string, string>>()
+    const zsets = new Map<string, Map<string, number>>()
+    const sets = new Map<string, Set<string>>()
     let withdrewMidMigration = false
-    currentRedis = fakeRedis({
-      get: mock(async (key: string) => raceStore.get(key) ?? null),
-      set: mock(async (key: string, value: unknown) => {
-        raceStore.set(key, value)
-        return 'OK'
-      }),
-      exists: mock(async (key: string) => (raceStore.has(key) ? 1 : 0)),
-      del: mock(async (...keys: string[]) => {
-        let count = 0
-        for (const key of keys) if (raceStore.delete(key)) count++
-        return count
-      }),
-      eval: mock(async (script: string, keys: string[], args: (string | number)[]) => {
-        if (script.includes("redis.call('SET', KEYS[1], ARGV[1])")) {
-          if (!withdrewMidMigration) {
-            withdrewMidMigration = true
-            await withdrawPublishedEntry('nice')
-          }
-          if (raceStore.has(keys[0]) || raceStore.has(keys[1])) return 0
-          raceStore.set(keys[0], JSON.parse(String(args[0])))
-          return 1
+    let republishedMidWithdraw = false
+    const sourcedEntry = entry(
+      etymologyResult({
+        word: 'nice',
+        definition: 'Pleasant.',
+        lore: 'From Old French nice, from Latin nescius.',
+        sources: [{ name: 'wiktionary', url: 'https://en.wiktionary.org/wiki/nice', word: 'nice' }],
+      })
+    )
+
+    const evalAtomic = async (script: string, keys: string[], args: (string | number)[]) => {
+      // MIGRATE_LEGACY_ENTRY_SCRIPT
+      if (
+        script.includes(
+          "if redis.call('EXISTS', KEYS[1]) == 1 or redis.call('EXISTS', KEYS[2]) == 1"
+        )
+      ) {
+        if (!withdrewMidMigration) {
+          withdrewMidMigration = true
+          await withdrawPublishedEntry('nice')
         }
+        if (strings.has(keys[0]) || strings.has(keys[1])) return 0
+        strings.set(keys[0], JSON.parse(String(args[0])))
+        const durrev = hashes.get(keys[2]) ?? new Map<string, string>()
+        durrev.set(String(args[1]), String(args[2]))
+        hashes.set(keys[2], durrev)
+        const dirty = sets.get(keys[3]) ?? new Set<string>()
+        dirty.add(String(args[1]))
+        sets.set(keys[3], dirty)
         return 1
-      }),
+      }
+      // WRITE_DURABLE_ENTRY_SCRIPT
+      if (
+        script.includes("redis.call('DEL', KEYS[2])") &&
+        script.includes("redis.call('HSET', KEYS[3]")
+      ) {
+        strings.set(keys[0], JSON.parse(String(args[0])))
+        strings.delete(keys[1])
+        const durrev = hashes.get(keys[2]) ?? new Map<string, string>()
+        durrev.set(String(args[1]), String(args[2]))
+        hashes.set(keys[2], durrev)
+        const dirty = sets.get(keys[3]) ?? new Set<string>()
+        dirty.add(String(args[1]))
+        sets.set(keys[3], dirty)
+        return 1
+      }
+      // WITHDRAW_DURABLE_ENTRY_SCRIPT
+      if (
+        script.includes("redis.call('SET', KEYS[1], '1')") &&
+        script.includes('for i = 4, #KEYS')
+      ) {
+        strings.set(keys[0], '1')
+        for (let i = 3; i < keys.length; i++) strings.delete(keys[i])
+        hashes.get(keys[1])?.delete(String(args[0]))
+        const dirty = sets.get(keys[2]) ?? new Set<string>()
+        dirty.add(String(args[0]))
+        sets.set(keys[2], dirty)
+        return 1
+      }
+      // ATOMIC_INDEX_WRITE_SCRIPT
+      if (script.includes("redis.call('ZADD', wordsKey")) {
+        const [wordsKey, metaKey, , durableKey, dirtyKey, durrevKey] = keys
+        const word = String(args[0])
+        const score = Number(args[1])
+        const metaJson = String(args[2])
+        const requireDurable = String(args[3]) === '1'
+        const expectedRev = String(args[5])
+        if (requireDurable && !strings.has(durableKey)) return 0
+        const currentRev = hashes.get(durrevKey)?.get(word) ?? null
+        if (expectedRev !== '' && currentRev !== expectedRev) return 0
+        const zset = zsets.get(wordsKey) ?? new Map<string, number>()
+        zset.set(word, score)
+        zsets.set(wordsKey, zset)
+        const meta = hashes.get(metaKey) ?? new Map<string, string>()
+        meta.set(word, metaJson)
+        hashes.set(metaKey, meta)
+        sets.get(dirtyKey)?.delete(word)
+        return 1
+      }
+      // ATOMIC_INDEX_REMOVE_SCRIPT
+      if (script.includes("redis.call('ZREM', wordsKey")) {
+        const [wordsKey, metaKey, , dirtyKey, durableKey] = keys
+        const word = String(args[0])
+        const requireAbsent = String(args[2]) === '1'
+        if (republishedMidWithdraw && !strings.has(durableKey)) {
+          // Simulate a live republication landing AFTER withdraw deleted keys, right BEFORE
+          // the delayed withdrawal executes its index removal.
+          republishedMidWithdraw = false
+          await cacheEntry('nice', sourcedEntry)
+        }
+        if (requireAbsent && strings.has(durableKey)) return 0
+        zsets.get(wordsKey)?.delete(word)
+        hashes.get(metaKey)?.delete(word)
+        sets.get(dirtyKey)?.delete(word)
+        return 1
+      }
+      throw new Error(`Unexpected script: ${script}`)
+    }
+
+    currentRedis = fakeRedis({
+      get: mock(async (key: string) => strings.get(key) ?? null),
+      exists: mock(async (key: string) => (strings.has(key) ? 1 : 0)),
+      eval: mock(evalAtomic),
     })
+
+    // In-flight legacy migration aborted by atomic withdrawal tombstone
     expect(await getCachedEntry('nice')).toBeNull()
     expect(withdrewMidMigration).toBe(true)
-    expect(raceStore.has('entry:v1:nice')).toBe(false)
+    expect(strings.has('entry:v1:nice')).toBe(false)
+    expect(strings.get(`${WITHDRAWN_TOMBSTONE_PREFIX}nice`)).toBe('1')
 
-    // An explicit new live trace clears the tombstone and republishes normally.
-    await cacheEntry('nice', entry())
-    expect(raceStore.has(`${WITHDRAWN_TOMBSTONE_PREFIX}nice`)).toBe(false)
+    // Explicit new live trace atomically clears tombstone, sets durrev, and publishes
+    await cacheEntry('nice', sourcedEntry)
+    expect(strings.has(`${WITHDRAWN_TOMBSTONE_PREFIX}nice`)).toBe(false)
+    expect(hashes.get(CORPUS_DURREV_KEY)?.has('nice')).toBe(true)
+    expect(zsets.get(CORPUS_WORDS_KEY)?.has('nice')).toBe(true)
     expect((await getCachedEntry('nice'))?.entry.word).toBe('nice')
+
+    // Delayed withdrawal whose removal runs AFTER an interleaved republication must NOT strip
+    // the newly republished word from the corpus index!
+    republishedMidWithdraw = true
+    await withdrawPublishedEntry('nice')
+    expect(strings.has('entry:v1:nice')).toBe(true)
+    expect(zsets.get(CORPUS_WORDS_KEY)?.has('nice')).toBe(true)
+    expect(hashes.get(CORPUS_META_KEY)?.has('nice')).toBe(true)
 
     // If index removal throws after durable+legacy deletion succeeded, revalidation still runs
     // and the word is marked dirty for reconciliation.

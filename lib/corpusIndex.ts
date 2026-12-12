@@ -37,8 +37,10 @@ export const CORPUS_WORDS_KEY = 'corpus:v1:words'
 export const CORPUS_META_KEY = 'corpus:v1:meta'
 export const CORPUS_REV_PREFIX = 'corpus:v1:rev:'
 export const CORPUS_REV_SOURCE_PREFIX = 'corpus:v1:revsrc:'
-/** Set of words whose live index write/removal failed and need reconciliation on next read. */
+/** Set of words whose durable mutation has not yet been reflected in the corpus index. */
 export const CORPUS_DIRTY_KEY = 'corpus:v1:dirty'
+/** Hash of word -> opaque revision UUID written atomically with every durable entry mutation. */
+export const CORPUS_DURREV_KEY = 'corpus:v1:durrev'
 /** Durable marker set only after a full backfill SCAN completes cleanly. */
 export const CORPUS_BACKFILL_MARKER_KEY = 'corpus:v1:backfilled'
 /** Short-TTL owner-token lock coordinating concurrent corpus backfills. */
@@ -253,31 +255,53 @@ end
 return 0
 `
 
+const READ_DURABLE_WITH_REV_SCRIPT = `
+local durrevKey = KEYS[1]
+local out = {}
+for i = 2, #KEYS do
+  local word = ARGV[i - 1]
+  out[#out + 1] = redis.call('GET', KEYS[i]) or false
+  out[#out + 1] = redis.call('HGET', durrevKey, word) or false
+end
+return out
+`
+
 const ATOMIC_INDEX_WRITE_SCRIPT = `
 local wordsKey = KEYS[1]
 local metaKey = KEYS[2]
 local revSrcKey = KEYS[3]
 local durableKey = KEYS[4]
 local dirtyKey = KEYS[5]
+local durrevKey = KEYS[6]
 
 local word = ARGV[1]
 local score = tonumber(ARGV[2])
 local metaJson = ARGV[3]
 local requireDurable = ARGV[4] == '1'
 local preserveNewer = ARGV[5] == '1'
-local allMembers = cjson.decode(ARGV[6])
-local reverseEntries = cjson.decode(ARGV[7])
-local revKeysJson = ARGV[8]
+local expectedRev = ARGV[6]
+local allMembers = cjson.decode(ARGV[7])
+local reverseEntries = cjson.decode(ARGV[8])
+local revKeysJson = ARGV[9]
 
 if requireDurable and redis.call('EXISTS', durableKey) == 0 then
-  redis.call('SREM', dirtyKey, word)
   return 0
+end
+
+local currentRev = redis.call('HGET', durrevKey, word)
+if expectedRev ~= '' then
+  if currentRev ~= expectedRev then
+    return 0
+  end
+elseif requireDurable then
+  if currentRev ~= false then
+    return 0
+  end
 end
 
 if preserveNewer then
   local existingScore = redis.call('ZSCORE', wordsKey, word)
   if existingScore and tonumber(existingScore) > score then
-    redis.call('SREM', dirtyKey, word)
     return 0
   end
 end
@@ -320,13 +344,27 @@ local metaKey = KEYS[2]
 local revSrcKey = KEYS[3]
 local dirtyKey = KEYS[4]
 local durableKey = KEYS[5]
+local durrevKey = KEYS[6]
 
 local word = ARGV[1]
 local allMembers = cjson.decode(ARGV[2])
 local requireAbsent = ARGV[3] == '1'
+local expectedRev = ARGV[4]
+local requireUnrevisioned = ARGV[5] == '1'
 
 if requireAbsent and redis.call('EXISTS', durableKey) == 1 then
   return 0
+end
+
+local currentRev = redis.call('HGET', durrevKey, word)
+if expectedRev ~= '' then
+  if currentRev ~= expectedRev then
+    return 0
+  end
+elseif requireUnrevisioned then
+  if currentRev ~= false then
+    return 0
+  end
 end
 
 local prevRaw = redis.call('GET', revSrcKey)
@@ -353,6 +391,56 @@ export interface IndexWriteOptions {
   requireDurable?: boolean
   /** Abort atomically if `corpus:v1:words` already holds a strictly newer score. */
   preserveNewer?: boolean
+  /** Require `corpus:v1:durrev[word]` to match this exact durable revision UUID before mutating or clearing dirty. */
+  expectedRev?: string
+}
+
+export interface IndexRemoveOptions {
+  /** Abort atomically if `entry:v1:{word}` exists (e.g. newly republished before delayed withdrawal). */
+  requireAbsent?: boolean
+  /** Require `corpus:v1:durrev[word]` to match this exact durable revision UUID before removing. */
+  expectedRev?: string
+  /** Require `corpus:v1:durrev[word]` to be absent (for pre-durrev legacy entries). */
+  requireUnrevisioned?: boolean
+}
+
+function parseJsonIfString(value: unknown): unknown {
+  if (typeof value !== 'string') return value
+  try {
+    return JSON.parse(value)
+  } catch {
+    return value
+  }
+}
+
+async function readDurableBatchWithRev(
+  redis: Redis,
+  words: string[]
+): Promise<Array<{ word: string; raw: unknown; rev: string }>> {
+  if (!words.length) return []
+  const keys = words.map((word) => `${DURABLE_ENTRY_PREFIX}${word}`)
+  if (typeof redis.eval === 'function') {
+    const rawPairs = (await redis.eval(
+      READ_DURABLE_WITH_REV_SCRIPT,
+      [CORPUS_DURREV_KEY, ...keys],
+      words
+    )) as unknown[]
+    return words.map((word, index) => {
+      const raw = parseJsonIfString(rawPairs?.[index * 2] ?? null)
+      const revVal = rawPairs?.[index * 2 + 1]
+      const rev = typeof revVal === 'string' && revVal.length ? revVal : ''
+      return { word, raw, rev }
+    })
+  }
+  const [values, revMap] = await Promise.all([
+    redis.mget<unknown[]>(...keys),
+    redis.hmget<Record<string, unknown>>(CORPUS_DURREV_KEY, ...words),
+  ])
+  return words.map((word, index) => {
+    const revVal = revMap?.[word]
+    const rev = typeof revVal === 'string' && revVal.length ? revVal : ''
+    return { word, raw: values[index] ?? null, rev }
+  })
 }
 
 async function writeIndexedEntry(
@@ -376,6 +464,7 @@ async function writeIndexedEntry(
         `${CORPUS_REV_SOURCE_PREFIX}${word}`,
         durableKey,
         CORPUS_DIRTY_KEY,
+        CORPUS_DURREV_KEY,
       ],
       [
         word,
@@ -383,6 +472,7 @@ async function writeIndexedEntry(
         JSON.stringify(meta),
         options.requireDurable ? '1' : '0',
         options.preserveNewer ? '1' : '0',
+        options.expectedRev ?? '',
         JSON.stringify(members),
         JSON.stringify([...reverse].map(([key, setMembers]) => [key, [...setMembers]])),
         JSON.stringify([...reverse.keys()]),
@@ -442,7 +532,10 @@ export async function recordPublishedEntry(
   const word = canonicalizeWord(entry.word)
   const languages = getPublishableLanguages(entry)
   if (!languages.length) {
-    await removePublishedEntry(word)
+    await removePublishedEntry(word, {
+      ...(options?.expectedRev ? { expectedRev: options.expectedRev } : {}),
+      ...(options?.requireDurable && !options?.expectedRev ? { requireUnrevisioned: true } : {}),
+    })
     return
   }
   await writeIndexedEntry(redis, word, entry, languages, options)
@@ -451,7 +544,7 @@ export async function recordPublishedEntry(
 /** Remove a word and every reverse relationship it contributed atomically. */
 export async function removePublishedEntry(
   word: string,
-  options?: { requireAbsent?: boolean }
+  options?: IndexRemoveOptions
 ): Promise<void> {
   const redis = getRedis()
   if (!redis) return
@@ -467,8 +560,15 @@ export async function removePublishedEntry(
         `${CORPUS_REV_SOURCE_PREFIX}${normalized}`,
         CORPUS_DIRTY_KEY,
         durableKey,
+        CORPUS_DURREV_KEY,
       ],
-      [normalized, JSON.stringify(members), options?.requireAbsent ? '1' : '0']
+      [
+        normalized,
+        JSON.stringify(members),
+        options?.requireAbsent ? '1' : '0',
+        options?.expectedRev ?? '',
+        options?.requireUnrevisioned ? '1' : '0',
+      ]
     )
     return
   }
@@ -603,14 +703,14 @@ export async function backfillPublishedCorpus(): Promise<number> {
       })
       cursor = String(nextCursor)
       for (let start = 0; start < keys.length; start += BACKFILL_READ_BATCH) {
-        const batch = keys.slice(start, start + BACKFILL_READ_BATCH).map(String)
-        const values = await redis.mget<unknown[]>(...batch)
+        const batchKeys = keys.slice(start, start + BACKFILL_READ_BATCH).map(String)
+        const batchWords = batchKeys.map((key) => key.slice(DURABLE_ENTRY_PREFIX.length))
+        const snapshots = await readDurableBatchWithRev(redis, batchWords)
         await Promise.all(
-          values.map(async (value, index) => {
-            if (!value) return
-            const durableKey = batch[index]
-            const parsed = WordEntrySchema.safeParse(value)
-            const word = durableKey.slice(DURABLE_ENTRY_PREFIX.length)
+          snapshots.map(async ({ word, raw, rev }, index) => {
+            if (!raw) return
+            const durableKey = batchKeys[index]
+            const parsed = WordEntrySchema.safeParse(raw)
             if (!parsed.success || parsed.data.word !== word) return
             // Entries written before durable entries stopped expiring still carry
             // their one-year TTL; the one-time backfill clears it.
@@ -621,6 +721,7 @@ export async function backfillPublishedCorpus(): Promise<number> {
             const wrote = await writeIndexedEntry(redis, word, entry, languages, {
               requireDurable: true,
               preserveNewer: true,
+              ...(rev ? { expectedRev: rev } : {}),
             })
             if (wrote) indexed++
           })
@@ -649,29 +750,32 @@ async function reconcileDirtyCorpusWords(redis: Redis): Promise<void> {
   if (!dirtyWords.length) return
   for (let start = 0; start < dirtyWords.length; start += BACKFILL_READ_BATCH) {
     const batch = dirtyWords.slice(start, start + BACKFILL_READ_BATCH)
-    const keys = batch.map((word) => `${DURABLE_ENTRY_PREFIX}${word}`)
-    const values = await redis.mget<unknown[]>(...keys)
+    const snapshots = await readDurableBatchWithRev(redis, batch)
     await Promise.all(
-      batch.map(async (word, index) => {
-        const raw = values[index]
+      snapshots.map(async ({ word, raw, rev }) => {
         if (!raw) {
           await removePublishedEntry(word, { requireAbsent: true })
           return
         }
         const parsed = WordEntrySchema.safeParse(raw)
         if (!parsed.success || parsed.data.word !== word) {
-          await removePublishedEntry(word)
+          await removePublishedEntry(word, {
+            ...(rev ? { expectedRev: rev } : { requireUnrevisioned: true }),
+          })
           return
         }
         const entry = parsed.data as WordEntry
         const languages = getPublishableLanguages(entry)
         if (!languages.length) {
-          await removePublishedEntry(word)
+          await removePublishedEntry(word, {
+            ...(rev ? { expectedRev: rev } : { requireUnrevisioned: true }),
+          })
           return
         }
         await writeIndexedEntry(redis, word, entry, languages, {
           requireDurable: true,
           preserveNewer: true,
+          ...(rev ? { expectedRev: rev } : {}),
         })
       })
     )
