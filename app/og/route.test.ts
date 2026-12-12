@@ -1,11 +1,33 @@
-import { describe, expect, mock, test } from 'bun:test'
+import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { ReactNode } from 'react'
 import type { WordEntry } from '@/lib/types'
 import { etymologyResult } from '@/lib/testSupport/etymologyResult'
 
+let ogCacheMockActive = false
+const realCache = await import('@/lib/cache')
 const getCachedEntry = mock(async (): Promise<{ entry: WordEntry; stale: boolean } | null> => null)
-mock.module('@/lib/cache', () => ({ getCachedEntry }))
+mock.module('@/lib/cache', () => ({
+  ...realCache,
+  getCachedEntry: (...args: Parameters<typeof realCache.getCachedEntry>) =>
+    ogCacheMockActive
+      ? (
+          getCachedEntry as (
+            ...a: Parameters<typeof realCache.getCachedEntry>
+          ) => ReturnType<typeof realCache.getCachedEntry>
+        )(...args)
+      : realCache.getCachedEntry(...args),
+}))
+
+beforeEach(() => {
+  ogCacheMockActive = true
+})
+afterEach(() => {
+  ogCacheMockActive = false
+})
+afterAll(() => {
+  ogCacheMockActive = false
+})
 
 mock.module('next/og', () => ({
   ImageResponse: class extends Response {

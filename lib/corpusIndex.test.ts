@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, mock, test } from 'bun:test'
+import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 import type { AncestryStage, EtymologyResult, WordEntry } from './types'
 import type { LanguageCode } from './languages'
 import { CONFIG } from './config'
@@ -138,7 +138,8 @@ function createCorpusRedis() {
       if (set && !set.size) sets.delete(key)
       return removed
     }),
-    smembers: track('smembers', async (key: string) => [...(sets.get(key) ?? [])]),
+    // Upstash deserializes scalar set members ("true", "false", "null") like ZRANGE.
+    smembers: track('smembers', async (key: string) => [...(sets.get(key) ?? [])].map(decode)),
     expire: track('expire', async (key: string) => (allKeys().includes(key) ? 1 : 0)),
     eval: track('eval', async (script: string, keys: string[], args: (string | number)[]) => {
       // Lock lease renewal: if GET(KEYS[1]) == ARGV[1] then EXPIRE else 0
@@ -440,6 +441,12 @@ let redis: CorpusRedis
 beforeEach(() => {
   redis = createCorpusRedis()
   currentRedis = redis
+})
+afterEach(() => {
+  currentRedis = null
+})
+afterAll(() => {
+  currentRedis = null
 })
 
 describe('publication eligibility', () => {
@@ -804,6 +811,29 @@ describe('corpus reads', () => {
 
     const corpus = await getPublishedCorpus()
     expect(corpus.map(({ word }) => word)).toEqual(['missed'])
+    expect(redis.sets.has(CORPUS_DIRTY_KEY)).toBe(false)
+  })
+
+  test('reconciles JSON-deserialized dirty words ("true", "false", "null") for both live writes and withdrawals', async () => {
+    redis.strings.set(CORPUS_BACKFILL_MARKER_KEY, '1')
+    // Live writes whose immediate index update failed: "true" and "false"
+    for (const word of ['true', 'false']) {
+      redis.strings.set(`entry:v1:${word}`, JSON.stringify(entry(word, [result(word, 'en')])))
+      await redis.hset(CORPUS_DURREV_KEY, { [word]: `rev-${word}` })
+      await markCorpusWordDirty(word)
+    }
+    // Withdrawn word whose immediate index removal failed: "null" (durable key absent)
+    await recordPublishedEntry(entry('null', [result('null', 'en')]))
+    await markCorpusWordDirty('null')
+
+    // Confirm the test double reproduces Upstash scalar deserialization (boolean / null)
+    const rawDirty = await redis.smembers(CORPUS_DIRTY_KEY)
+    expect(rawDirty).toContain(true)
+    expect(rawDirty).toContain(false)
+    expect(rawDirty).toContain(null)
+
+    const corpus = await getPublishedCorpus()
+    expect(corpus.map(({ word }) => word).sort()).toEqual(['false', 'true'])
     expect(redis.sets.has(CORPUS_DIRTY_KEY)).toBe(false)
   })
 

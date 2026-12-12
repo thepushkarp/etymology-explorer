@@ -1,8 +1,9 @@
-import { describe, expect, mock, test } from 'bun:test'
+import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 import type { EtymologyResult, WordEntry } from '@/lib/types'
 import type { LanguageCode } from '@/lib/languages'
 import { etymologyResult } from '@/lib/testSupport/etymologyResult'
 
+let mockActive = false
 let cachedEntry: { entry: WordEntry; stale: boolean } | null = null
 let readFails = false
 let publishedBatchResult = new Map<string, LanguageCode[]>()
@@ -15,29 +16,43 @@ const { EntryReadError } = realCache
 
 mock.module('@/lib/cache', () => ({
   ...realCache,
-  ENTRY_PREFIX: 'entry:test:',
   EntryReadError,
-  getCachedEntry: async () => {
-    if (readFails) throw new EntryReadError('redis down')
-    return cachedEntry
+  getCachedEntry: (...args: Parameters<typeof realCache.getCachedEntry>) => {
+    if (!mockActive) return realCache.getCachedEntry(...args)
+    if (readFails) return Promise.reject(new EntryReadError('redis down'))
+    return Promise.resolve(cachedEntry)
   },
-  getCachedEntriesBatch: async () => new Map(),
-  getCachedSpellingEntry: async () => null,
-  etymologyWordTag: (word: string) => word,
+  getCachedEntriesBatch: (...args: Parameters<typeof realCache.getCachedEntriesBatch>) =>
+    mockActive ? Promise.resolve(new Map()) : realCache.getCachedEntriesBatch(...args),
+  getCachedSpellingEntry: (...args: Parameters<typeof realCache.getCachedSpellingEntry>) =>
+    mockActive ? Promise.resolve(null) : realCache.getCachedSpellingEntry(...args),
+  etymologyWordTag: (word: string) => (mockActive ? word : realCache.etymologyWordTag(word)),
 }))
 
 const realCorpusIndex = await import('@/lib/corpusIndex')
 mock.module('@/lib/corpusIndex', () => ({
   ...realCorpusIndex,
-  getPublishedLanguagesBatch: async (words: string[]) => {
+  getPublishedLanguagesBatch: (words: string[]) => {
+    if (!mockActive) return realCorpusIndex.getPublishedLanguagesBatch(words)
     publishedBatchCalls.push(words)
-    return publishedBatchResult
+    return Promise.resolve(publishedBatchResult)
   },
-  getReverseRelatedWords: async (word: string, language: LanguageCode) => {
+  getReverseRelatedWords: (word: string, language: LanguageCode, limit?: number) => {
+    if (!mockActive) return realCorpusIndex.getReverseRelatedWords(word, language, limit)
     reverseRelatedCalls.push({ word, language })
-    return reverseRelatedResult
+    return Promise.resolve(reverseRelatedResult)
   },
 }))
+
+beforeEach(() => {
+  mockActive = true
+})
+afterEach(() => {
+  mockActive = false
+})
+afterAll(() => {
+  mockActive = false
+})
 
 // Collects work the page schedules for after the response.
 const afterTasks: (() => Promise<void>)[] = []
@@ -50,7 +65,9 @@ mock.module('next/server', () => ({
 }))
 
 // unstable_cache needs Next's incremental cache runtime; pass functions through
+const realNextCache = await import('next/cache')
 mock.module('next/cache', () => ({
+  ...realNextCache,
   unstable_cache: (fn: (...args: unknown[]) => unknown) => fn,
 }))
 

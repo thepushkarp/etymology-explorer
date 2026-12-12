@@ -737,13 +737,28 @@ export async function backfillPublishedCorpus(): Promise<number> {
   }
 }
 
+/**
+ * Upstash's automatic JSON deserialization turns scalar Redis members such as
+ * "true", "false", or "null" into JS booleans or null. Convert scalar members
+ * back to their original string form while ignoring non-scalar values.
+ */
+function redisMemberToString(value: unknown): string | null {
+  if (typeof value === 'string') return value
+  if (typeof value === 'boolean' || typeof value === 'number' || value === null) {
+    return String(value)
+  }
+  return null
+}
+
 async function reconcileDirtyCorpusWords(redis: Redis): Promise<void> {
   const dirtyRaw = await redis.smembers<unknown[]>(CORPUS_DIRTY_KEY)
   if (!dirtyRaw?.length) return
   const dirtyWords = [
     ...new Set(
       dirtyRaw
-        .map((item) => (typeof item === 'string' ? canonicalizeWord(item) : ''))
+        .map(redisMemberToString)
+        .filter((item): item is string => item !== null)
+        .map(canonicalizeWord)
         .filter(isValidWord)
     ),
   ]
@@ -785,7 +800,8 @@ async function reconcileDirtyCorpusWords(redis: Redis): Promise<void> {
 function pairs(value: unknown[]): Array<[string, number]> {
   const result: Array<[string, number]> = []
   for (let index = 0; index + 1 < value.length; index += 2) {
-    result.push([String(value[index]), Number(value[index + 1])])
+    const member = redisMemberToString(value[index])
+    if (member !== null) result.push([member, Number(value[index + 1])])
   }
   return result
 }
@@ -940,8 +956,8 @@ export async function getFeaturedPublishedWords(
         rev: true,
       })
     )
-      .map(String)
-      .filter((word) => !taken.has(canonicalizeWord(word)))
+      .map(redisMemberToString)
+      .filter((word): word is string => word !== null && !taken.has(canonicalizeWord(word)))
     const meta = await readMetaBatch(recent)
     const candidates = recent
       .map((word) => meta.get(canonicalizeWord(word)))

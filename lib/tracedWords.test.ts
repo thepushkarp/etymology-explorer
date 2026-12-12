@@ -1,8 +1,15 @@
-import { describe, expect, mock, test } from 'bun:test'
+import { afterAll, afterEach, describe, expect, mock, test } from 'bun:test'
 import { SUPPORTED_LANGUAGE_CODES } from './languages'
 
 let currentRedis: unknown = null
 mock.module('@/lib/redis', () => ({ getRedis: () => currentRedis }))
+
+afterEach(() => {
+  currentRedis = null
+})
+afterAll(() => {
+  currentRedis = null
+})
 
 const {
   getCachedFeaturedWords,

@@ -1,4 +1,4 @@
-import { describe, expect, mock, test } from 'bun:test'
+import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 import { Children, isValidElement, type ReactNode } from 'react'
 import { WordLink } from '@/components/WordLink'
 import { SITE_ORIGIN } from '@/lib/site'
@@ -29,11 +29,23 @@ const tracedWords: TracedWord[] = [
   { word: 'nice', languages: ['en'], primaryLanguage: 'en', lastmod: new Date(0).toISOString() },
 ]
 // Spread the real module so other test files importing it keep the pure helpers.
+let wordsMockActive = false
 const realTracedWords = await import('@/lib/tracedWords')
 mock.module('@/lib/tracedWords', () => ({
   ...realTracedWords,
-  getTracedWords: async () => tracedWords,
+  getTracedWords: () =>
+    wordsMockActive ? Promise.resolve(tracedWords) : realTracedWords.getTracedWords(),
 }))
+
+beforeEach(() => {
+  wordsMockActive = true
+})
+afterEach(() => {
+  wordsMockActive = false
+})
+afterAll(() => {
+  wordsMockActive = false
+})
 
 const { default: WordsIndexPage, metadata } = await import('./page')
 const {

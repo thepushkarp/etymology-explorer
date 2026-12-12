@@ -1,5 +1,5 @@
 import { validateHeaderValue } from 'node:http'
-import { beforeEach, describe, expect, mock, test } from 'bun:test'
+import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 import type { EtymologyResult, WordEntry } from './types'
 import type { SpellingProof } from './cache'
 import { CONFIG } from './config'
@@ -82,6 +82,12 @@ function fakeRedis(overrides: Partial<FakeRedis> = {}): FakeRedis {
 beforeEach(() => {
   revalidateTagMock.mockClear()
   afterMock.mockClear()
+  currentRedis = null
+})
+afterEach(() => {
+  currentRedis = null
+})
+afterAll(() => {
   currentRedis = null
 })
 
