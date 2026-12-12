@@ -8,6 +8,8 @@ plain-text bullet under a `###` group. `Unreleased` appears only in beta builds.
 
 ## [Unreleased]
 
+## [0.2.9] - 2026-12-12
+
 ### Added
 
 - Add language hub pages under /words for each supported language, a Methodology page, a readable lineage summary and traced date on word pages, reverse-lineage links to words that trace back to a form, and sibling-language summaries on multilingual entries.
