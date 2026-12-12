@@ -11,6 +11,13 @@ interface FakeRedis {
   get: ReturnType<typeof mock>
   exists: ReturnType<typeof mock>
   scan: ReturnType<typeof mock>
+  del: ReturnType<typeof mock>
+  zadd: ReturnType<typeof mock>
+  zrem: ReturnType<typeof mock>
+  hset: ReturnType<typeof mock>
+  hdel: ReturnType<typeof mock>
+  sadd: ReturnType<typeof mock>
+  srem: ReturnType<typeof mock>
 }
 let currentRedis: FakeRedis | null = null
 const revalidateTagMock = mock(() => undefined)
@@ -37,8 +44,9 @@ const {
   mergeEntrySpellings,
   spellingMetadata,
   publishSpellingAliases,
+  withdrawPublishedEntry,
 } = await import('./cache')
-const { scanTracedWords } = await import('./tracedWords')
+const { CORPUS_META_KEY, CORPUS_WORDS_KEY } = await import('./corpusIndex')
 
 const RESULT = etymologyResult({ word: 'nice', definition: 'Pleasant.', lore: 'An old story.' })
 function entry(result: EtymologyResult = RESULT, fields: Partial<WordEntry> = {}): WordEntry {
@@ -58,6 +66,13 @@ function fakeRedis(overrides: Partial<FakeRedis> = {}): FakeRedis {
     get: mock(async () => null),
     exists: mock(async () => 0),
     scan: mock(async () => ['0', []]),
+    del: mock(async () => 1),
+    zadd: mock(async () => 1),
+    zrem: mock(async () => 1),
+    hset: mock(async () => 1),
+    hdel: mock(async () => 1),
+    sadd: mock(async () => 1),
+    srem: mock(async () => 1),
     ...overrides,
   }
 }
@@ -172,19 +187,76 @@ describe('durable entries', () => {
     await cacheEntry('津波', { ...owner, spellings: [] })
     expect(revalidateTagMock).toHaveBeenLastCalledWith(etymologyWordTag('つなみ'), { expire: 0 })
   })
-  test('keeps complete and incomplete traces for one year and invalidates one word tag', async () => {
+  test('keeps complete and incomplete traces without expiry and invalidates one word tag', async () => {
     currentRedis = fakeRedis()
     const value = entry()
     await cacheEntry('  NiCe ', value, { incomplete: true })
-    expect(currentRedis.set).toHaveBeenCalledWith(
-      'entry:v1:nice',
-      { ...value, incomplete: true },
-      { ex: 365 * 86400 }
-    )
+    expect(currentRedis.set).toHaveBeenCalledWith('entry:v1:nice', { ...value, incomplete: true })
+    expect(currentRedis.set.mock.calls[0]).toHaveLength(2)
     expect(revalidateTagMock).toHaveBeenCalledWith('etymology-word:nice', { expire: 0 })
     expect(etymologyWordTag('cafe\u0301')).toBe('etymology-word:caf%C3%A9')
     await cacheEntry('nice', value)
-    expect(currentRedis.set).toHaveBeenLastCalledWith('entry:v1:nice', value, { ex: 365 * 86400 })
+    expect(currentRedis.set).toHaveBeenLastCalledWith('entry:v1:nice', value)
+  })
+
+  test('indexes publishable entries after the durable write and tolerates index failures', async () => {
+    const sourced = etymologyResult({
+      word: 'nice',
+      definition: 'Pleasant.',
+      lore: 'From Old French nice, from Latin nescius.',
+      sources: [{ name: 'wiktionary', url: 'https://en.wiktionary.org/wiki/nice', word: 'nice' }],
+    })
+    currentRedis = fakeRedis()
+    const value = entry(sourced)
+    await cacheEntry('nice', value)
+    expect(currentRedis.zadd).toHaveBeenCalledWith(CORPUS_WORDS_KEY, {
+      score: Date.parse(value.tracedAt),
+      member: 'nice',
+    })
+    expect(currentRedis.hset).toHaveBeenCalledWith(CORPUS_META_KEY, {
+      nice: expect.stringContaining('"primaryLanguage":"en"'),
+    })
+    // A provisional retrace remains durable but leaves the published index.
+    currentRedis = fakeRedis()
+    await cacheEntry('nice', { ...value, researchIncomplete: true }, { incomplete: true })
+    expect(currentRedis.set).toHaveBeenCalledWith('entry:v1:nice', {
+      ...value,
+      researchIncomplete: true,
+      incomplete: true,
+    })
+    expect(currentRedis.zadd).not.toHaveBeenCalled()
+    expect(currentRedis.zrem).toHaveBeenCalledWith(CORPUS_WORDS_KEY, 'nice')
+    expect(currentRedis.hdel).toHaveBeenCalledWith(CORPUS_META_KEY, 'nice')
+    currentRedis = fakeRedis({
+      zadd: mock(async () => {
+        throw new Error('index down')
+      }),
+    })
+    await expect(cacheEntry('nice', value)).resolves.toBeUndefined()
+    expect(currentRedis.set).toHaveBeenCalledWith('entry:v1:nice', value)
+    expect(revalidateTagMock).toHaveBeenLastCalledWith('etymology-word:nice', { expire: 0 })
+  })
+
+  test('explicit withdrawal deletes the entry, leaves the index, and revalidates', async () => {
+    currentRedis = fakeRedis()
+    await withdrawPublishedEntry(' NiCe ')
+    expect(currentRedis.del).toHaveBeenCalledWith('entry:v1:nice')
+    expect(currentRedis.zrem).toHaveBeenCalledWith(CORPUS_WORDS_KEY, 'nice')
+    expect(currentRedis.hdel).toHaveBeenCalledWith(CORPUS_META_KEY, 'nice')
+    expect(revalidateTagMock).toHaveBeenCalledWith('etymology-word:nice', { expire: 0 })
+    expect(revalidateTagMock).toHaveBeenCalledWith('traced-words', { expire: 0 })
+    revalidateTagMock.mockClear()
+    currentRedis = fakeRedis({
+      del: mock(async () => {
+        throw new Error('redis down')
+      }),
+    })
+    await expect(withdrawPublishedEntry('nice')).rejects.toThrow(
+      'Could not withdraw entry "nice": redis down'
+    )
+    expect(revalidateTagMock).not.toHaveBeenCalled()
+    currentRedis = null
+    await expect(withdrawPublishedEntry('nice')).rejects.toThrow('Redis is not configured')
   })
 
   test('serves old revisions and dates as stale, and short-retries incomplete entries', async () => {
@@ -388,10 +460,7 @@ describe('legacy entry migration', () => {
     const migrated = await getCachedEntry('nice')
     expect(migrated?.stale).toBe(true)
     expect(migrated?.entry.languages).toEqual(['en'])
-    expect(currentRedis.set).toHaveBeenCalledWith('entry:v1:nice', migrated?.entry, {
-      ex: 365 * 86400,
-      nx: true,
-    })
+    expect(currentRedis.set).toHaveBeenCalledWith('entry:v1:nice', migrated?.entry, { nx: true })
     const fresh = entry()
     let reads = 0
     currentRedis = fakeRedis({
@@ -490,89 +559,6 @@ describe('independent negative and audio caches', () => {
       pronunciationKey('pan', 'fr', 'pɑ̃'),
       pronunciationKey('pan', 'fr', 'pan'),
     ])
-  })
-})
-
-describe('traced corpus discovery', () => {
-  test('migrates unvisited legacy entries while scanning the corpus', async () => {
-    currentRedis = fakeRedis({
-      scan: mock(async (_cursor: string, options: { match: string }) => [
-        '0',
-        options.match === 'etymology:v2.7:*' ? ['etymology:v2.7:nice'] : [],
-      ]),
-      get: mock(async (key: string) => (key === 'etymology:v2.7:nice' ? RESULT : null)),
-    })
-    expect(await scanTracedWords()).toEqual([{ word: 'nice' }])
-    expect(currentRedis.set).toHaveBeenCalledWith(
-      'entry:v1:nice',
-      expect.objectContaining({ revision: 0, languages: ['en'] }),
-      { ex: 365 * 86400, nx: true }
-    )
-  })
-
-  test('deduplicates durable and unvisited legacy keys while following SCAN cursors', async () => {
-    currentRedis = fakeRedis({
-      scan: mock(async (cursor: string, options: { match: string }) => {
-        if (options.match === 'entry:v1:*')
-          return cursor === '0' ? ['12', ['entry:v1:nice']] : ['0', ['entry:v1:cafe\u0301']]
-        if (options.match === 'etymology:v2.7:*')
-          return ['0', ['etymology:v2.7:nice', 'etymology:v2.7:old', 'etymology:v2.7:bad\nword']]
-        return [
-          '0',
-          ['etymology:beta:v9:it:old', 'etymology:beta:v9:fr:chat', 'etymology:beta:v9:zz:bad'],
-        ]
-      }),
-    })
-    expect(await scanTracedWords()).toEqual([
-      { word: 'nice' },
-      { word: 'café' },
-      { word: 'old' },
-      { word: 'chat' },
-    ])
-    expect(currentRedis.set).not.toHaveBeenCalled()
-    expect(currentRedis.scan).toHaveBeenCalledTimes(4)
-  })
-
-  test('bounds empty scan cursors and continues independent legacy scans after failure', async () => {
-    currentRedis = fakeRedis({
-      scan: mock(async (_cursor: string, options: { match: string }) => {
-        if (options.match === 'entry:v1:*') return ['1', []]
-        if (options.match === 'etymology:v2.7:*') throw new Error('scan unavailable')
-        return ['0', ['etymology:beta:v9:it:sale']]
-      }),
-    })
-    expect(await scanTracedWords()).toEqual([{ word: 'sale' }])
-    expect(currentRedis.scan).toHaveBeenCalledTimes(102)
-  })
-
-  test('stops legacy scans immediately once the shared 1,000-word limit is reached', async () => {
-    const letters = 'abcdefghijklmnopqrstuvwxyz'
-    const firstPage = Array.from({ length: 1000 }, (_, i) => {
-      const word =
-        letters[i % 26] +
-        letters[Math.floor(i / 26) % 26] +
-        letters[Math.floor(i / 676) % 26] +
-        'word'
-      return `etymology:v2.7:${word}`
-    })
-    currentRedis = fakeRedis({
-      scan: mock(async (cursor: string, options: { match: string }) => {
-        if (options.match === 'entry:v1:*') return ['0', []]
-        if (options.match === 'etymology:v2.7:*') {
-          const page = Number(cursor)
-          return [
-            page < 19 ? String(page + 1) : '0',
-            page === 0 ? firstPage : [`etymology:v2.7:extra${page}`],
-          ]
-        }
-        return ['1', ['etymology:beta:v9:fr:unused']]
-      }),
-      get: mock(async () => null),
-    })
-    const traced = await scanTracedWords()
-    expect(traced).toHaveLength(1000)
-    // 1 durable SCAN + 1 legacy SCAN page; never fetches remaining 19 pages or second legacy prefix.
-    expect(currentRedis.scan).toHaveBeenCalledTimes(2)
   })
 })
 

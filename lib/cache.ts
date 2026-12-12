@@ -18,6 +18,7 @@ import { canonicalizeWord } from './orthography'
 import { normalizeScriptTargets } from './scriptTargets'
 import { isValidWord } from './validation'
 import { pronunciationKey } from './pronunciation'
+import { CORPUS_SNAPSHOT_TAG, recordPublishedEntry, removePublishedEntry } from './corpusIndex'
 
 /** Apply ±jitter to non-corpus TTLs to prevent synchronized cache stampedes. */
 function jitterTTL(ttl: number): number {
@@ -560,11 +561,12 @@ export async function getCachedEntry(
     if (hadLegacyFailure) return { entry, stale: true }
     try {
       // A trace that completes during migration owns the durable entry.
-      const stored = await redis.set(`${ENTRY_PREFIX}${normalized}`, entry, {
-        ex: CONFIG.etymologyCacheTTL,
-        nx: true,
-      })
+      // Durable entries never expire; only explicit withdrawal removes them.
+      const stored = await redis.set(`${ENTRY_PREFIX}${normalized}`, entry, { nx: true })
       if (stored === null) return getCachedEntry(normalized, options)
+      await recordPublishedEntry(entry).catch((error) =>
+        console.error('[Cache] Corpus index write failed:', safeError(error))
+      )
     } catch (error) {
       console.error('[Cache] Legacy migration write error:', safeError(error))
     }
@@ -600,9 +602,19 @@ export async function cacheEntry(
       if (typeof spelling?.word === 'string' && isValidWord(spelling.word))
         revalidationWords.add(canonicalizeWord(spelling.word))
     }
-    await redis.set(`${ENTRY_PREFIX}${normalized}`, stored, { ex: CONFIG.etymologyCacheTTL })
+    // Durable entries never expire; staleness (pipelineRevision, entryFreshDays)
+    // only schedules retraces, and withdrawPublishedEntry() removes a word.
+    await redis.set(`${ENTRY_PREFIX}${normalized}`, stored)
   } catch (error) {
     throw new Error(`Could not store entry "${normalized}": ${safeError(error)}`)
+  }
+
+  // The corpus index is derived data: a failed index write must never fail
+  // the durable write, and the index self-heals on the next write or backfill.
+  try {
+    await recordPublishedEntry(stored)
+  } catch (error) {
+    console.error('[Cache] Corpus index write failed:', safeError(error))
   }
 
   // Streaming handlers finish before their body writes the entry. after()
@@ -611,6 +623,30 @@ export async function cacheEntry(
   try {
     after(() => {
       for (const word of revalidationWords) revalidateTag(etymologyWordTag(word), { expire: 0 })
+    })
+  } catch (error) {
+    console.warn('[Cache] Word page revalidation skipped:', safeError(error))
+  }
+}
+
+/**
+ * Explicitly withdraw a published word: delete its durable entry, remove it
+ * from the corpus index, and invalidate its word page.
+ */
+export async function withdrawPublishedEntry(word: string): Promise<void> {
+  const redis = getRedis()
+  const normalized = canonicalizeWord(word)
+  if (!redis) throw new Error(`Could not withdraw entry "${normalized}": Redis is not configured`)
+  try {
+    await redis.del(`${ENTRY_PREFIX}${normalized}`)
+    await removePublishedEntry(normalized)
+  } catch (error) {
+    throw new Error(`Could not withdraw entry "${normalized}": ${safeError(error)}`)
+  }
+  try {
+    after(() => {
+      revalidateTag(etymologyWordTag(normalized), { expire: 0 })
+      revalidateTag(CORPUS_SNAPSHOT_TAG, { expire: 0 })
     })
   } catch (error) {
     console.warn('[Cache] Word page revalidation skipped:', safeError(error))
