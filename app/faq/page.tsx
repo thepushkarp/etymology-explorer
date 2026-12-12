@@ -4,18 +4,38 @@ import { PageFrame } from '@/components/PageFrame'
 import { FaqAccordion } from '@/components/FaqAccordion'
 import { FaqSchema } from '@/components/FaqSchema'
 import { MerriamWebsterLogo } from '@/components/SourceIcon'
+import { SITE_SHORT_NAME } from '@/lib/site'
+
+const FAQ_TITLE = 'Frequently Asked Questions'
+const FAQ_DESCRIPTION =
+  'Common questions about etymology, word origins, and how to use EtymEx. Learn what etymology is, how words change over time, and more.'
 
 export const metadata: Metadata = {
-  title: 'Frequently Asked Questions',
-  description:
-    'Common questions about etymology, word origins, and how to use EtymEx. Learn what etymology is, how words change over time, and more.',
+  title: FAQ_TITLE,
+  description: FAQ_DESCRIPTION,
   alternates: {
     canonical: '/faq',
   },
   openGraph: {
-    title: 'FAQ - EtymEx',
+    title: `FAQ - ${SITE_SHORT_NAME}`,
     description: 'Common questions about etymology, word origins, and how to use EtymEx.',
     url: '/faq',
+    siteName: SITE_SHORT_NAME,
+    type: 'website',
+    images: [
+      {
+        url: '/og',
+        width: 1200,
+        height: 630,
+        alt: `${FAQ_TITLE} - ${SITE_SHORT_NAME}`,
+      },
+    ],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: `FAQ - ${SITE_SHORT_NAME}`,
+    description: 'Common questions about etymology, word origins, and how to use EtymEx.',
+    images: ['/og'],
   },
 }
 

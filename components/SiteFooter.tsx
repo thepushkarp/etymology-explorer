@@ -5,6 +5,7 @@ import { REPO_URL } from '@/lib/changelog'
 const LINKS = [
   { href: '/words', label: 'Index' },
   { href: '/learn/what-is-etymology', label: 'Learn' },
+  { href: '/about/methodology', label: 'Methodology' },
   { href: '/faq', label: 'FAQ' },
 ]
 
