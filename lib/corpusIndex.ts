@@ -48,10 +48,17 @@ export const CORPUS_BACKFILL_LOCK_KEY = 'corpus:v1:backfill-lock'
 const BACKFILL_LOCK_TTL_SECONDS = 120
 const BACKFILL_WAIT_ATTEMPTS = 5
 const BACKFILL_WAIT_INTERVAL_MS = 200
-// Mirrors ENTRY_PREFIX in lib/cache.ts; duplicated to avoid a circular import.
+// Mirrors ENTRY_PREFIX and legacy prefixes in lib/cache.ts; duplicated to avoid a circular import.
 const DURABLE_ENTRY_PREFIX = 'entry:v1:'
+const LEGACY_ETYMOLOGY_PREFIX = 'etymology:v2.7:'
+const LEGACY_BETA_ETYMOLOGY_PREFIX = 'etymology:beta:v9:'
+const LEGACY_SCAN_PATTERNS = [
+  `${LEGACY_ETYMOLOGY_PREFIX}*`,
+  `${LEGACY_BETA_ETYMOLOGY_PREFIX}*`,
+] as const
 const BACKFILL_SCAN_COUNT = 500
 const BACKFILL_READ_BATCH = 100
+const BACKFILL_LEGACY_BATCH = 20
 /** Bounds the reverse keys one entry may contribute. */
 export const MAX_REVERSE_KEYS_PER_ENTRY = 32
 export const DEFAULT_REVERSE_LIMIT = 12
@@ -673,14 +680,36 @@ async function releaseBackfillLock(redis: Redis, token: string): Promise<void> {
   }
 }
 
+function wordFromLegacyCacheKey(key: string): string | null {
+  if (key.startsWith(LEGACY_ETYMOLOGY_PREFIX)) {
+    const word = key.slice(LEGACY_ETYMOLOGY_PREFIX.length)
+    return isValidWord(word) ? canonicalizeWord(word) : null
+  }
+  if (!key.startsWith(LEGACY_BETA_ETYMOLOGY_PREFIX)) return null
+  const suffix = key.slice(LEGACY_BETA_ETYMOLOGY_PREFIX.length)
+  const separator = suffix.indexOf(':')
+  if (separator <= 0) return null
+  const language = suffix.slice(0, separator)
+  if (!SUPPORTED_LANGUAGE_CODES.some((code) => code !== 'en' && code === language)) return null
+  const word = suffix.slice(separator + 1)
+  return isValidWord(word) ? canonicalizeWord(word) : null
+}
+
+export interface BackfillOptions {
+  /** Cache-only migration callback for legacy-only keys (`etymology:v2.7:*`, `etymology:beta:v9:*`). */
+  migrateLegacyWord?: (word: string) => Promise<void>
+}
+
 /**
- * Rebuild the index from every durable entry (no batch cap) and clear the
- * expiry of entries written under the old one-year TTL. Coordinated with an
- * atomic owner-token lease renewed on every SCAN step; the durable completion
- * marker is set atomically only if the lock is still held after a full SCAN
- * completes cleanly without errors. Errors propagate.
+ * Rebuild the index from every durable entry (no batch cap), migrate any
+ * remaining legacy-only entries (`etymology:v2.7:*`, `etymology:beta:v9:*`),
+ * and clear the expiry of entries written under the old one-year TTL.
+ * Coordinated with an atomic owner-token lease renewed on every SCAN step and
+ * legacy migration batch; the durable completion marker is set atomically only
+ * if the lock is still held after all scans and migrations complete cleanly
+ * without errors. Errors propagate.
  */
-export async function backfillPublishedCorpus(): Promise<number> {
+export async function backfillPublishedCorpus(options?: BackfillOptions): Promise<number> {
   const redis = getRedis()
   if (!redis) return 0
   const token = randomUUID()
@@ -692,6 +721,7 @@ export async function backfillPublishedCorpus(): Promise<number> {
   let indexed = 0
   try {
     if (await redis.exists(CORPUS_BACKFILL_MARKER_KEY)) return 0
+    const seenDurableWords = new Set<string>()
     let cursor = '0'
     do {
       if (!(await renewBackfillLock(redis, token))) {
@@ -712,6 +742,7 @@ export async function backfillPublishedCorpus(): Promise<number> {
             const durableKey = batchKeys[index]
             const parsed = WordEntrySchema.safeParse(raw)
             if (!parsed.success || parsed.data.word !== word) return
+            seenDurableWords.add(canonicalizeWord(word))
             // Entries written before durable entries stopped expiring still carry
             // their one-year TTL; the one-time backfill clears it.
             await redis.persist(durableKey)
@@ -728,6 +759,43 @@ export async function backfillPublishedCorpus(): Promise<number> {
         )
       }
     } while (cursor !== '0')
+
+    // Discover legacy-only entries so they are migrated into durable entries
+    // and indexed before the one-time completion marker is permanently set.
+    const legacyWords = new Set<string>()
+    for (const pattern of LEGACY_SCAN_PATTERNS) {
+      let legacyCursor = '0'
+      do {
+        if (!(await renewBackfillLock(redis, token))) {
+          throw new Error('Corpus backfill lock lost')
+        }
+        const [nextCursor, keys] = await redis.scan(legacyCursor, {
+          match: pattern,
+          count: BACKFILL_SCAN_COUNT,
+        })
+        legacyCursor = String(nextCursor)
+        for (const key of keys) {
+          const word = wordFromLegacyCacheKey(String(key))
+          if (word && !seenDurableWords.has(word)) legacyWords.add(word)
+        }
+      } while (legacyCursor !== '0')
+    }
+
+    if (legacyWords.size > 0) {
+      if (!options?.migrateLegacyWord) {
+        throw new Error('Legacy corpus entries require migrateLegacyWord during backfill')
+      }
+      const pending = [...legacyWords]
+      for (let start = 0; start < pending.length; start += BACKFILL_LEGACY_BATCH) {
+        if (!(await renewBackfillLock(redis, token))) {
+          throw new Error('Corpus backfill lock lost')
+        }
+        const batch = pending.slice(start, start + BACKFILL_LEGACY_BATCH)
+        await Promise.all(batch.map((word) => options.migrateLegacyWord!(word)))
+        indexed += batch.length
+      }
+    }
+
     if (!(await completeBackfillIfLockHeld(redis, token))) {
       throw new Error('Corpus backfill lock lost')
     }
@@ -815,11 +883,12 @@ function pairs(value: unknown[]): Array<[string, number]> {
 export async function getPublishedCorpus(options?: {
   waitAttempts?: number
   waitIntervalMs?: number
+  migrateLegacyWord?: (word: string) => Promise<void>
 }): Promise<CorpusEntry[]> {
   const redis = getRedis()
   if (!redis) return []
   if (!(await redis.exists(CORPUS_BACKFILL_MARKER_KEY))) {
-    await backfillPublishedCorpus()
+    await backfillPublishedCorpus({ migrateLegacyWord: options?.migrateLegacyWord })
     if (!(await redis.exists(CORPUS_BACKFILL_MARKER_KEY))) {
       const waitAttempts = options?.waitAttempts ?? BACKFILL_WAIT_ATTEMPTS
       const waitIntervalMs = options?.waitIntervalMs ?? BACKFILL_WAIT_INTERVAL_MS
@@ -914,8 +983,11 @@ export async function getReverseRelatedWords(
 }
 
 /** Published entries that have a history in `language`. Errors propagate like getPublishedCorpus. */
-export async function getPublishedWordsByLanguage(lang: LanguageCode): Promise<CorpusEntry[]> {
-  return (await getPublishedCorpus()).filter((entry) => entry.languages.includes(lang))
+export async function getPublishedWordsByLanguage(
+  lang: LanguageCode,
+  options?: BackfillOptions
+): Promise<CorpusEntry[]> {
+  return (await getPublishedCorpus(options)).filter((entry) => entry.languages.includes(lang))
 }
 
 /**

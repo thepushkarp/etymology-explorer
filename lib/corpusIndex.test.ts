@@ -719,6 +719,48 @@ describe('corpus reads', () => {
     expect(redis.strings.has(CORPUS_BACKFILL_MARKER_KEY)).toBe(true)
   })
 
+  test('backfill scans legacy prefixes, skips already-durable words, and aborts without marker on migration error', async () => {
+    redis.strings.set('entry:v1:nice', JSON.stringify(entry('nice', [result('nice')])))
+    redis.strings.set('etymology:v2.7:nice', JSON.stringify(result('nice')))
+    redis.strings.set('etymology:v2.7:cat', JSON.stringify(result('cat')))
+    redis.strings.set('etymology:beta:v9:fr:chat', JSON.stringify(result('chat', 'fr')))
+    redis.strings.set('etymology:beta:v9:it:chat', JSON.stringify(result('chat', 'it')))
+    redis.strings.set('etymology:beta:v9:en:ignored', JSON.stringify(result('ignored')))
+    redis.strings.set('etymology:beta:v9:xx:badlang', JSON.stringify(result('badlang')))
+
+    // Without migrateLegacyWord, legacy-only keys must refuse to mark backfill complete.
+    await expect(getPublishedCorpus()).rejects.toThrow('migrateLegacyWord')
+    expect(redis.strings.has(CORPUS_BACKFILL_MARKER_KEY)).toBe(false)
+    expect(redis.strings.has(CORPUS_BACKFILL_LOCK_KEY)).toBe(false)
+
+    // Transient error during legacy migration aborts without setting completion marker.
+    await expect(
+      getPublishedCorpus({
+        migrateLegacyWord: async (word) => {
+          if (word === 'chat') throw new Error('legacy migration timeout')
+        },
+      })
+    ).rejects.toThrow('legacy migration timeout')
+    expect(redis.strings.has(CORPUS_BACKFILL_MARKER_KEY)).toBe(false)
+    expect(redis.strings.has(CORPUS_BACKFILL_LOCK_KEY)).toBe(false)
+
+    // Successful migration invokes migrateLegacyWord once per unique legacy-only word,
+    // never redundantly for already-durable `nice`, then marks completion.
+    const migrated: string[] = []
+    const corpus = await getPublishedCorpus({
+      migrateLegacyWord: async (word) => {
+        migrated.push(word)
+        const lang = word === 'chat' ? 'fr' : 'en'
+        const built = entry(word, [result(word, lang)])
+        redis.strings.set(`entry:v1:${word}`, JSON.stringify(built))
+        await recordPublishedEntry(built)
+      },
+    })
+    expect(migrated.sort()).toEqual(['cat', 'chat'])
+    expect(corpus.map(({ word }) => word).sort()).toEqual(['cat', 'chat', 'nice'])
+    expect(redis.strings.has(CORPUS_BACKFILL_MARKER_KEY)).toBe(true)
+  })
+
   test('concurrent backfill throws instead of returning an incomplete corpus, and succeeds once marker appears', async () => {
     redis.strings.set('entry:v1:chat', JSON.stringify(entry('chat', [result('chat')])))
     redis.strings.set(CORPUS_BACKFILL_LOCK_KEY, 'other-worker-token')

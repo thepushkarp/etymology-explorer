@@ -1,4 +1,5 @@
 import { unstable_cache } from 'next/cache'
+import { getCachedEntry } from '@/lib/cache'
 import {
   CORPUS_SNAPSHOT_TAG,
   getFeaturedPublishedWords,
@@ -23,13 +24,17 @@ export interface TracedWord {
 
 export const TRACED_WORDS_TAG = CORPUS_SNAPSHOT_TAG
 
+async function migrateLegacyWord(word: string): Promise<void> {
+  await getCachedEntry(word, { throwOnReadError: true, throwOnMigrationError: true })
+}
+
 /**
  * The complete published corpus from the write-time index (no word cap, most
  * recently changed first). Redis failures throw, so the cached snapshot below
  * keeps its last good value instead of caching an empty corpus for a day.
  */
 export async function loadTracedWords(): Promise<TracedWord[]> {
-  return getPublishedCorpus()
+  return getPublishedCorpus({ migrateLegacyWord })
 }
 
 /** Daily corpus snapshot; callers must copy the shared cached array before sorting. */

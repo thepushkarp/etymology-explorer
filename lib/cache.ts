@@ -553,7 +553,7 @@ function legacyEntryKeys(normalized: string): string[] {
 /** Validate on read; freshness never removes a word from the durable corpus. */
 export async function getCachedEntry(
   word: string,
-  options?: { durableOnly?: boolean; throwOnReadError?: boolean }
+  options?: { durableOnly?: boolean; throwOnReadError?: boolean; throwOnMigrationError?: boolean }
 ): Promise<{ entry: WordEntry; stale: boolean } | null> {
   const redis = getRedis()
   if (!redis) return null
@@ -607,7 +607,12 @@ export async function getCachedEntry(
     if (!entry) return null
     // Persist only a fully read legacy set. A transient sibling failure must
     // remain recoverable on the next read rather than hiding its old key.
-    if (hadLegacyFailure) return { entry, stale: true }
+    if (hadLegacyFailure) {
+      if (options?.throwOnMigrationError) {
+        throw new EntryReadError('Legacy sibling read failed')
+      }
+      return { entry, stale: true }
+    }
     try {
       // Atomically persist only if neither a durable entry nor a withdrawal
       // tombstone exists, so an in-flight legacy read can never resurrect a
@@ -638,11 +643,15 @@ export async function getCachedEntry(
       })
     } catch (error) {
       console.error('[Cache] Legacy migration write error:', safeError(error))
+      if (options?.throwOnMigrationError) throw new EntryReadError(error)
     }
     return { entry, stale: true }
   } catch (error) {
+    if (error instanceof EntryReadError) throw error
     console.error('[Cache] Entry get error:', safeError(error))
-    if (options?.throwOnReadError) throw new EntryReadError(error)
+    if (options?.throwOnReadError || options?.throwOnMigrationError) {
+      throw new EntryReadError(error)
+    }
     return null
   }
 }
