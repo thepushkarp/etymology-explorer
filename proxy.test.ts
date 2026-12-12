@@ -1,6 +1,6 @@
 import { describe, expect, spyOn, test } from 'bun:test'
 import { NextRequest } from 'next/server'
-import { legacySearchRedirect, proxy } from './proxy'
+import { legacySearchRedirect, parseWordRoute, proxy } from './proxy'
 import * as entryCache from './lib/cache'
 import { etymologyResult } from './lib/testSupport/etymologyResult'
 
@@ -38,14 +38,85 @@ test('known spelling pages redirect GET and HEAD without caching mutable identit
       `https://etymex.com/word/ja/${encodeURIComponent('津波')}?lookup=tsunami&history=first`
     )
     lookup.mockClear()
-    await proxy(new NextRequest('https://etymex.com/word/ja/%E0%A4%A'))
-    await proxy(new NextRequest('https://etymex.com/word/unknown/つなみ'))
-    await proxy(new NextRequest('https://etymex.com/word/en/hello'))
-    await proxy(new NextRequest('https://etymex.com/word/hi/पानी'))
+    const badEncoding = await proxy(new NextRequest('https://etymex.com/word/ja/%E0%A4%A'))
+    expect(badEncoding.status).toBe(404)
+    const unknownLang = await proxy(new NextRequest('https://etymex.com/word/unknown/つなみ'))
+    expect(unknownLang.status).toBe(404)
+    const validEn = await proxy(new NextRequest('https://etymex.com/word/en/hello'))
+    expect(validEn.status).toBe(200)
+    const validHi = await proxy(new NextRequest('https://etymex.com/word/hi/पानी'))
+    expect(validHi.status).toBe(200)
     expect(lookup).not.toHaveBeenCalled()
   } finally {
     lookup.mockRestore()
   }
+})
+
+describe('malformed /word route 404 hygiene', () => {
+  test('returns immediate HTTP 404 for malformed /word paths without entering Suspense', async () => {
+    const invalidPaths = [
+      '/word',
+      '/word/',
+      '/word/not%20a%20word!!',
+      '/word/%0Ahello',
+      `/word/${'a'.repeat(121)}`,
+      '/word/ja/%E0%A4%A',
+      '/word/unknown/chat',
+      '/word/en/too/many/segments',
+    ]
+
+    for (const path of invalidPaths) {
+      const getResponse = await proxy(new NextRequest(`https://etymex.com${path}`))
+      expect(getResponse.status).toBe(404)
+      expect(getResponse.headers.get('x-robots-tag')).toBe('noindex')
+      expect(getResponse.headers.get('content-security-policy')).toContain("default-src 'self'")
+
+      const headResponse = await proxy(
+        new NextRequest(`https://etymex.com${path}`, { method: 'HEAD' })
+      )
+      expect(headResponse.status).toBe(404)
+      expect(await headResponse.text()).toBe('')
+    }
+  })
+
+  test('preserves valid single-segment, multi-segment, phrase, affix, non-Latin, and /words routes', async () => {
+    const lookup = spyOn(entryCache, 'getCachedSpellingEntry').mockResolvedValue(null)
+    try {
+      const validPaths = [
+        '/word/chat',
+        '/word/fr/chat',
+        '/word/ja/%E9%9B%BB%E8%A9%B1',
+        '/word/en/ice%20cream',
+        '/word/pan-',
+        '/word/-ness',
+        '/words',
+        '/words/fr',
+      ]
+
+      for (const path of validPaths) {
+        const response = await proxy(new NextRequest(`https://etymex.com${path}`))
+        expect(response.status).toBe(200)
+      }
+    } finally {
+      lookup.mockRestore()
+    }
+  })
+
+  test('parseWordRoute distinguishes /words from /word routes', () => {
+    expect(parseWordRoute('/words')).toEqual({ kind: 'not_word_route' })
+    expect(parseWordRoute('/words/fr')).toEqual({ kind: 'not_word_route' })
+    expect(parseWordRoute('/word/fr/chat')).toEqual({ kind: 'valid', word: 'chat', language: 'fr' })
+    expect(parseWordRoute('/word/en/ice%20cream')).toEqual({
+      kind: 'valid',
+      word: 'ice cream',
+      language: 'en',
+    })
+    expect(parseWordRoute('/word/ja/%E9%9B%BB%E8%A9%B1')).toEqual({
+      kind: 'valid',
+      word: '電話',
+      language: 'ja',
+    })
+  })
 })
 
 describe('legacy /?q= redirect', () => {

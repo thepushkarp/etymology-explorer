@@ -9,7 +9,10 @@ import { SITE_ORIGIN } from '@/lib/site'
 // Training crawlers that don't read Content-Signal get an explicit Disallow.
 // Google-Extended and Applebot-Extended are robots.txt-only tokens (their
 // owners fetch with Googlebot/Applebot), so this is the only way to opt out of
-// Gemini and Apple model training. The Vercel firewall also denies AI crawlers.
+// Gemini and Apple model training.
+//
+// Keep Vercel firewall rules aligned with `ai-input=yes`: block training bots
+// without inadvertently denying the permitted AI search/answer crawlers below.
 const TRAINING_CRAWLERS = [
   'GPTBot',
   'ClaudeBot',
@@ -20,10 +23,16 @@ const TRAINING_CRAWLERS = [
   'Bytespider',
 ]
 
+const AI_SEARCH_CRAWLERS = ['OAI-SearchBot', 'ChatGPT-User', 'PerplexityBot', 'Claude-SearchBot']
+
 export function GET() {
   const body = [
     ...TRAINING_CRAWLERS.map((agent) => `User-agent: ${agent}`),
     'Disallow: /',
+    '',
+    ...AI_SEARCH_CRAWLERS.map((agent) => `User-agent: ${agent}`),
+    'Allow: /',
+    'Disallow: /api/',
     '',
     'User-agent: *',
     'Allow: /',
